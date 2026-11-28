@@ -94,13 +94,16 @@ function installPhoto(t,isFar,source,level){
 // Reusable GPU allocations. Source pixels are staged into a non-rendered DataTexture.
 const photoPools=new Map(),photoSpareTargets=new Map([[256,8],[1024,2]]);
 const photoChunkBytes=64*1024;
-let photoJob=null,photoBytesFrame=0,photoAllocFrame=0,photoLampUntil=0;
+let photoJob=null,photoBytesFrame=0,photoAllocFrame=0,photoLampUntil=0,photoMipFrame=0;
+let stressMode=Number(new URLSearchParams(location.search).get('upload')||0)===1?1:0,stressHeld=false,stressRow=0,stressIndex=0,stressBytesFrame=0,stressTextures=[];
+const stressData=new Uint8Array(256*256*4),stressStage=new THREE.DataTexture(stressData,256,256);
+const stressOrigin=new THREE.Vector2(0,0);
 const photoStage=new THREE.DataTexture(new Uint8Array(photoChunkBytes),1,1);
 const photoDst=new THREE.Vector2();
 function poolFor(w,h){const key=w+'x'+h;let p=photoPools.get(key);if(!p){p=[];photoPools.set(key,p);}return p;}
 function allocatePhoto(w,h){
  const tex=new THREE.DataTexture(new Uint8Array(w*h*4),w,h,THREE.RGBAFormat);
- tex.colorSpace=THREE.SRGBColorSpace;tex.flipY=false;tex.generateMipmaps=false;tex.minFilter=THREE.LinearFilter;tex.magFilter=THREE.LinearFilter;tex.needsUpdate=true;
+ tex.colorSpace=THREE.SRGBColorSpace;tex.flipY=false;tex.generateMipmaps=true;tex.minFilter=THREE.LinearMipmapLinearFilter;tex.magFilter=THREE.LinearFilter;tex.needsUpdate=true;
  tex.userData.pooledPhoto=true;renderer.initTexture(tex);photoAllocFrame+=w*h*4;return tex;
 }
 function releasePhoto(tex){
@@ -129,7 +132,10 @@ function processPhoto(){
   for(let r=0;r<rows;r++){const src=(j.h-1-j.row-r)*stride;data.set(j.data.subarray(src,src+stride),r*stride);}
   photoStage.image.width=j.w;photoStage.image.height=rows;
   photoDst.set(0,j.row);
+  // Three r181 generates mipmaps on level-zero copy only if generateMipmaps is true.
+  j.tex.generateMipmaps=j.row+rows===j.h;
   renderer.copyTextureToTexture(photoStage,j.tex,null,photoDst);
+  if(j.tex.generateMipmaps)photoMipFrame++;
   photoBytesFrame+=rows*stride;j.row+=rows;
   if(j.row===j.h){
    const t=j.t;
@@ -139,6 +145,22 @@ function processPhoto(){
   }
  }catch(e){releasePhoto(j.tex);j.resolve(false);photoJob=null;geoError='GPU photo: '+e.message;}
  return true;
+}
+// Repeat transfers to preallocated, non-visible textures, using the same copy path.
+function warmStress(){
+ if(stressTextures.length>=2)return false;
+ stressTextures.push(allocatePhoto(256,256));return true;
+}
+function runStress(){
+ if(!stressMode||!renderer.xr.isPresenting||!initialWorldReady||stressTextures.length!==2)return;
+ const tex=stressTextures[stressIndex],rows=stressMode===1?64:256;
+ // Change pixels each submission so this is a real changing upload workload.
+ stressData.fill((stressIndex*97+stressRow+Math.floor(performance.now()))&255,0,rows*1024);
+ stressStage.image.height=rows;stressOrigin.set(0,stressRow);
+ tex.generateMipmaps=stressRow+rows===256;
+ renderer.copyTextureToTexture(stressStage,tex,null,stressOrigin);
+ stressBytesFrame=rows*1024;photoBytesFrame+=stressBytesFrame;
+ if(tex.generateMipmaps){photoMipFrame++;stressRow=0;stressIndex=1-stressIndex;}else stressRow+=rows;
 }
 function warmPhotoPool(){
  if(!geoEnabled||staticWorld)return false;
@@ -445,6 +467,7 @@ function checkStaticWorld(){
   // Warm up every texture, even when it is outside the initial camera frustum.
   if(!warmupQueue){const textures=new Set([...near,...far].map(t=>t.mesh.material.map).filter(Boolean));importedCockpit.traverse(m=>{if(m.isMesh)for(const mat of (Array.isArray(m.material)?m.material:[m.material]))for(const v of Object.values(mat))if(v?.isTexture)textures.add(v);});warmupQueue=[...textures];warmupIndex=0;}
   if(warmupIndex<warmupQueue.length){renderer.initTexture(warmupQueue[warmupIndex++]);worldStatus.textContent='STATIC WORLD: GPU '+warmupIndex+'/'+warmupQueue.length;return;}
+  if(warmStress()){worldStatus.textContent='GPU: upload test buffers';return;}
   if(warmPhotoPool()){worldStatus.textContent='GPU: резерв текстур';return;}
   // Upload geometry and compile shaders for every terrain mesh before the flight.
   const meshes=geoEnabled?[...near,...far].map(t=>t.mesh):[...chunks.values()];
@@ -630,7 +653,7 @@ function drawStats(){
   for(let k=0;k<4;k++){const g=graphLines[k].geometry,attr=g.attributes.position;let n=0,px=0,py=0;for(let j=first;j<end;j++){const i=(j%traceN)*traceStride,x=-.135+.27*(trace[i]-begin)/6000;const v=k===0?trace[i+1]:k===1?trace[i+2]:trace[i+3]+trace[i+4]+trace[i+5]+trace[i+6],y=-.065+.13*Math.min(1,v/(3*period));if(k===3){if(trace[i+9]&2){attr.array.set([x,-.065,.001,x,.065,.001],n*3);n+=2;}}else if(j>first){attr.array.set([px,py,.001,x,y,.001],n*3);n+=2;}px=x;py=y;}g.setDrawRange(0,n);attr.needsUpdate=true;}
   lastPanelKey='';return true;
  }
- const lines=['SPD '+Math.round(speed*3.6)+' AGL '+Math.round(plane.position.y-terrainHeight(plane.position.x,plane.position.z)),'FPS '+Math.round(fps)+' DC '+drawCalls,'TRI '+Math.round(drawTriangles/1000)+'K '+(xrHz||'?')+'HZ',(diagMode===0?(staticWorld?'STATIC':'DYNAMIC'):diagModes[diagMode])+' '+(timingMode?'SYNC':'RAW')];
+ const lines=['SPD '+Math.round(speed*3.6)+' AGL '+Math.round(plane.position.y-terrainHeight(plane.position.x,plane.position.z)),'FPS '+Math.round(fps)+' DC '+drawCalls,'TRI '+Math.round(drawTriangles/1000)+'K '+(xrHz||'?')+'HZ',(diagMode===0?(staticWorld?'STATIC':'DYNAMIC'):diagModes[diagMode])+' '+(stressMode===1?' U64':stressMode===2?' U256':' '+(timingMode?'SYNC':'RAW'))];
  const key=lines.map(l=>l.padEnd(glyphCols).slice(0,glyphCols)).join('');
  if(key===lastPanelKey)return false;lastPanelKey=key;
  for(let i=0;i<glyphCount;i++){const n=Math.max(0,glyphs.indexOf(key[i])),u=(n%16)/16,v=1-Math.floor(n/16)/4;glyphUV.set([u,v-.25,u+1/16,v-.25,u+1/16,v,u,v],i*8);}
@@ -704,7 +727,7 @@ function drawDiagnosticFrame(){
   finally{for(const [m,v,mat] of saved){m.visible=v;if(mat!==undefined)m.material=mat;}}
 }
 function getControls() {
-  let steerX = 0, steerY = 0, throttle = 0, rudderInput=0, controllers = 0, resetDown = false, modeDown=false,hzDown=false,timingDown=false,panelDown=false,markDown=false,graphDown=false;
+  let steerX = 0, steerY = 0, throttle = 0, rudderInput=0, controllers = 0, resetDown = false, modeDown=false,hzDown=false,timingDown=false,panelDown=false,markDown=false,graphDown=false,stressDown=false;
   const session = renderer.xr.getSession();
   if (session) {
     for (const src of session.inputSources) {
@@ -718,6 +741,7 @@ function getControls() {
       if(src.handedness==='right'&&src.gamepad.buttons[0]?.pressed)markDown=true;
       if(src.handedness==='left'&&src.gamepad.buttons[0]?.pressed)graphDown=true;
       if(hand==='right'&&src.gamepad.buttons[3]?.pressed)timingDown=true;
+      if(hand==='right'&&src.gamepad.buttons[1]?.pressed)stressDown=true;
       if(hand==='left'&&src.gamepad.buttons[3]?.pressed)panelDown=true;
       if(src.gamepad.buttons[5]?.pressed){if(hand==='right')modeDown=true;else if(hand==='left')hzDown=true;}
     }
@@ -742,6 +766,7 @@ function getControls() {
   panelDown=panelDown||keys.has('KeyP');
   if(panelDown&&!panelWasDown){panelEnabled=!panelEnabled;statsPanel.visible=panelEnabled;}
   panelWasDown=panelDown;
+  stressDown=stressDown||keys.has('KeyU');if(stressDown&&!stressHeld){stressMode=(stressMode+1)%3;stressRow=0;}stressHeld=stressDown;
   markDown=markDown||keys.has('KeyJ');if(markDown&&!markHeld)traceMarker=true;markHeld=markDown;
   graphDown=graphDown||keys.has('KeyG');if(graphDown&&!graphHeld)traceHud=!traceHud;graphHeld=graphDown;
   if (resetDown && !resetWasDown) reset();
@@ -828,7 +853,7 @@ function physicsStep(dt,controls){
   }else lastStatus='';
 }
 // Fixed-size frame recorder: no per-frame object allocation or GPU readback.
-const traceN=8192,traceStride=14,trace=new Float64Array(traceN*traceStride);
+const traceN=8192,traceStride=17,trace=new Float64Array(traceN*traceStride);
 let traceCount=0,traceStart=0,tracePrevWall=0,traceMarker=false,markHeld=false,traceHud=false,traceSteps=0,graphHeld=false;
 const traceQ=new THREE.Quaternion();let traceQValid=false;
 function traceReset(){traceCount=0;traceStart=0;tracePrevWall=0;traceMarker=false;markHeld=false;traceQValid=false;}
@@ -840,7 +865,7 @@ function traceFrame(t,wall,dt,phys,land,hudCost,renderCost,steps,hudUpdated){
  trace[i+3]=phys;trace[i+4]=land;trace[i+5]=hudCost;trace[i+6]=renderCost;
  trace[i+7]=traceQValid?2*Math.acos(Math.min(1,Math.abs(traceQ.dot(plane.quaternion))))*180/Math.PI:0;
  trace[i+8]=steps;trace[i+9]=(hudUpdated?1:0)|(traceMarker?2:0)|(panelEnabled?4:0);
- trace[i+10]=diagMode;trace[i+11]=xrHz||72;trace[i+12]=photoBytesFrame;trace[i+13]=photoAllocFrame;
+ trace[i+10]=diagMode;trace[i+11]=xrHz||72;trace[i+12]=photoBytesFrame;trace[i+13]=photoAllocFrame;trace[i+14]=photoMipFrame;trace[i+15]=stressBytesFrame;trace[i+16]=stressMode;
  traceQ.copy(plane.quaternion);traceQValid=true;tracePrevWall=wall;traceMarker=false;traceCount++;
 }
 function plotTrace(ctx,x,y,w,h,seconds){
@@ -856,7 +881,7 @@ function plotTrace(ctx,x,y,w,h,seconds){
 }
 function exportTrace(){
  const rows=[];for(let j=Math.max(0,traceCount-traceN);j<traceCount;j++){const i=(j%traceN)*traceStride;rows.push(Array.from(trace.subarray(i,i+traceStride),v=>+v.toFixed(4)));}
- return {version:'0.10.16',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes'],rows};
+ return {version:'0.10.17',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode'],rows};
 }
 function showTraceReport(){
  const el=document.getElementById('traceReport'),cv=document.getElementById('traceGraph');if(!traceCount)return;
@@ -869,7 +894,7 @@ document.getElementById('traceDownload').onclick=()=>{const url=URL.createObject
 let lastTime=null,hudTimer=0;
 let physicsDt=1/180; // Two fixed physics substeps per nominal 90 Hz XR frame.
 renderer.setAnimationLoop((time)=>{
-  photoBytesFrame=photoAllocFrame=0;
+  photoBytesFrame=photoAllocFrame=photoMipFrame=stressBytesFrame=0;
   const traceWall=performance.now();let traceHudCost=0,traceHudUpdated=false,traceStepCount=0;
   const rawDt=lastTime===null?0:Math.max(0,(time-lastTime)/1000);
   let dt=Math.min(rawDt,0.10);
@@ -922,6 +947,7 @@ renderer.setAnimationLoop((time)=>{
     if(geoEnabled)processTerrainWork();
     if(!initialWorldReady)checkStaticWorld();
   }
+  try{runStress();}catch(e){stressMode=0;geoError='Upload test: '+e.message;}
   const terrainCost=performance.now()-startTerrain;
   terrainMs=terrainMs*0.9+terrainCost*0.1;terrainPeak=Math.max(terrainPeak,terrainCost);
   hudTimer += dt;
@@ -931,7 +957,7 @@ renderer.setAnimationLoop((time)=>{
     if(!renderer.xr.isPresenting){
     flightEl.textContent = `Скорость: ${(speed*3.6).toFixed(0)} км/ч · Газ: ${(power*100).toFixed(0)}% · AoA: ${(alpha*180/Math.PI).toFixed(1)}° · Slip: ${(beta*180/Math.PI).toFixed(1)}° · Высота над землёй: ${(plane.position.y-terrainHeight(plane.position.x,plane.position.z)).toFixed(0)} м`;
     inputEl.textContent = `Контроллеры: ${controls.controllers} · Правый: ${controls.steerX.toFixed(1)}, ${controls.steerY.toFixed(1)} · Левый: ${controls.throttle.toFixed(1)}`;
-    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.16: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
+    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.17: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
     }
   }
   if(photoBytesFrame||photoAllocFrame)photoLampUntil=performance.now()+250;
