@@ -1,6 +1,6 @@
-<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VR Polygon Benchmark v1</title>
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VR Polygon Benchmark v2</title>
 <style>body{background:#182633;color:white;font:16px system-ui;max-width:680px;margin:20px auto;padding:12px}select,button,input{font:inherit;padding:10px;margin:5px}pre{white-space:pre-wrap;background:#101a23;padding:12px}canvas{width:100%;height:160px}</style>
-<h1>VR Polygon Benchmark v1</h1><p>Одинаковая статичная геометрия, без текстур, света и физики. Сядьте перед тестом. 72 Hz, MSAA, scale 1. После 5 секунд прогрева — 20 секунд измерения. Автоматическое завершение.</p>
+<h1>VR Polygon Benchmark v2</h1><p>Контрастная арена: шахматный пол, 24 полосатых столба, четыре рамки и плотная дальняя стена. Без текстур, света и физики. Сядьте перед тестом. 72 Hz, MSAA, scale 1. После 5 секунд прогрева — 20 секунд измерения. Автоматическое завершение.</p>
 <label>Renderer <select id="engine"><option value="three">Three.js r181.2</option><option value="babylon">Babylon.js 8.0.0 — stereo</option><option value="raw">WebGL2 — Multiview + MSAA</option><option value="stereo">WebGL2 — stereo control</option></select></label><br>
 <label>Triangles <select id="tris"><option>50000</option><option>100000</option><option>250000</option><option selected>500000</option><option>1000000</option><option>2000000</option></select></label>
 <label>Batches <select id="batches"><option>1</option><option selected>10</option><option>50</option><option>100</option></select></label><br>
@@ -14,21 +14,44 @@ el('clear').onclick=()=>{history=[];save();};el('copy').onclick=async()=>{try{aw
 let config,backend,session,canvas=el('canvas'),running=false,stop=false,rateNote='',last=0,start=0,times=[],cpu=[],frameCount=0,missing=0,angle=0,actualHz=0,info={},failure='';
 const rad=Math.PI/18;
 function geometry(n,batches){
- // Independent, deterministic tessellated wall patches across a 360 degree ring.
- // Every triangle is unique, nondegenerate, with no deliberately hidden duplicates.
- const result=[];let remaining=n;
+ // Fixed contrast arena; tessellated ground/wall workload fills the exact triangle budget.
+ const markerP=[],markerC=[];
+ const white=[.95,.95,.95],black=[.025,.025,.025],red=[.88,.035,.035],yellow=[.95,.75,.03];
+ function tri(a,b,c,col){markerP.push(...a,...b,...c);markerC.push(...col,...col,...col);}
+ function quad(a,b,c,d,col){tri(a,b,c,col);tri(a,c,d,col);}
+ function box(x,y,z,w,h,d,col,angle=0){
+  const ca=Math.cos(angle),sa=Math.sin(angle);
+  const v=[[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]].map(([i,j,k])=>[x+i*w/2*ca+k*d/2*sa,y+j*h/2,z-i*w/2*sa+k*d/2*ca]);
+  for(const [a,b,c,d] of [[0,1,2,3],[4,7,6,5],[0,3,7,4],[1,5,6,2],[3,2,6,7],[0,4,5,1]])quad(v[a],v[b],v[c],v[d],col);
+ }
+ // Floor: 1600 one-metre cells.
+ for(let z=-20;z<20;z++)for(let x=-20;x<20;x++)quad([x,-1.6,z],[x+1,-1.6,z],[x+1,-1.6,z+1],[x,-1.6,z+1],(x+z)%2===0?white:black);
+ // 24 striped posts, each with six opaque contrasting bands.
+ for(let i=0;i<24;i++){const a=i*Math.PI/12;for(let k=0;k<6;k++)box(9*Math.sin(a),-1.6+(k+.5)*.5,-9*Math.cos(a),.42,.5,.42,k%2?white:black,a);}
+ // Four square gates, oriented towards the centre, with nested near/far depth cues.
+ for(let i=0;i<4;i++){
+  const a=i*Math.PI/2+Math.PI/4,r=[5,10,15,18][i],x=r*Math.sin(a),z=-r*Math.cos(a),w=2.8,h=3.2,col=i%2?yellow:red;
+  for(const side of [-1,1])box(x+side*w/2*Math.cos(a),-1.6+h/2,z+side*w/2*Math.sin(a),.18,h,.18,col,-a);
+  box(x,-1.6+h,z,w+.18,.18,.18,col,-a);
+  // Thin central reference on one side of each gate.
+  box(x+(w/2+.32)*Math.cos(a),-.1,z+(w/2+.32)*Math.sin(a),.035,3,.035,black,-a);
+ }
+ const markers=markerP.length/9;
+ if(n<markers)throw Error('Triangle budget too small for arena');
+ // Keep exact total and draw groups; distribute markers evenly across batches.
+ const result=[];let remaining=n,markAt=0,loadAt=0;
+ const workload=n-markers,cols=Math.ceil(Math.sqrt(workload*4)),rows=Math.ceil(workload/(2*cols));
  for(let b=0;b<batches;b++){
   const count=Math.floor(remaining/(batches-b));remaining-=count;
-  const p=new Float32Array(count*9),c=new Float32Array(count*9);
-  const cols=Math.ceil(Math.sqrt(count/2)),rows=Math.ceil(count/(2*cols));
-  for(let i=0;i<count;i++){
-   const cell=i>>1,u=cell%cols,v=Math.floor(cell/cols);
-   const corners=i%2?[[1,0],[1,1],[0,1]]:[[0,0],[1,0],[0,1]];
+  const take=Math.floor((markers-markAt)/(batches-b)),p=new Float32Array(count*9),c=new Float32Array(count*9);
+  p.set(markerP.slice(markAt*9,(markAt+take)*9));c.set(markerC.slice(markAt*9,(markAt+take)*9));markAt+=take;
+  // Dense faceted distant ring behind the arena, no overlapping duplicate faces.
+  for(let i=take;i<count;i++,loadAt++){
+   const cell=loadAt>>1,u=cell%cols,v=Math.floor(cell/cols),corners=loadAt%2?[[1,0],[1,1],[0,1]]:[[0,0],[1,0],[0,1]];
+   const col=(Math.floor(u/cols*48)+Math.floor(v/rows*5))%2?[.16,.20,.25]:[.44,.51,.57];
    for(let k=0;k<3;k++){
-    const x=(u+corners[k][0])/cols,y=(v+corners[k][1])/rows;
-    const a=(b+x)/batches*Math.PI*2, h=-2+y*5, r=12+.35*Math.sin(a*11)*Math.cos(h*2);
-    const j=i*9+k*3;p[j]=r*Math.sin(a);p[j+1]=h;p[j+2]=-r*Math.cos(a);
-    c[j]=.22+.18*Math.sin(a*3)**2;c[j+1]=.45+.22*y;c[j+2]=.25+.3*Math.cos(a*4)**2;
+    const a=(u+corners[k][0])/cols*Math.PI*2,h=-1.6+(v+corners[k][1])/rows*4.5,r=29+.5*Math.sin(a*17)*Math.cos(h*2),j=i*9+k*3;
+    p[j]=r*Math.sin(a);p[j+1]=h;p[j+2]=-r*Math.cos(a);c.set(col,j);
    }
   }
   result.push({p,c,count});
@@ -62,7 +85,7 @@ async function three(data){
  const r=new T.WebGLRenderer({canvas,antialias:true,alpha:false});r.setSize(640,320,false);r.xr.enabled=true;r.xr.setReferenceSpaceType('local');r.xr.setFramebufferScaleFactor(1);
  const scene=new T.Scene(),world=new T.Group(),cam=new T.PerspectiveCamera(75,2,.05,60);scene.background=new T.Color(0x9cbad2);scene.add(world,cam);
  const mat=new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,toneMapped:false});
- for(const d of data){const g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(d.p,3));g.setAttribute('color',new T.BufferAttribute(d.c,3));const m=new T.Mesh(g,mat);m.frustumCulled=false;world.add(m);}
+ for(const d of data){const g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(d.p,3));const linear=new Float32Array(d.c.length);for(let i=0;i<linear.length;i++){const v=d.c[i];linear[i]=v<=.04045?v/12.92:Math.pow((v+.055)/1.055,2.4);}g.setAttribute('color',new T.BufferAttribute(linear,3));const m=new T.Mesh(g,mat);m.frustumCulled=false;world.add(m);}
  r.compile(scene,cam);r.render(scene,cam);
  return {dispose(){r.setAnimationLoop(null);r.dispose();},async enter(){const s=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['layers']});try{await r.xr.setSession(s);info={path:'stereo',drawsPerFrame:config.batches*2,msaaRequested:true,baseLayerAntialias:s.renderState.baseLayer?.antialias??null};begin(s);r.setAnimationLoop(t=>tick(t,a=>{world.rotation.y=a;r.render(scene,cam);info.drawsPerFrame=r.info.render.calls;}));s.addEventListener('end',()=>r.setAnimationLoop(null),{once:true});}catch(e){await s.end();throw e;}}};
 }
@@ -114,7 +137,7 @@ async function raw(data,multi){
  });}s.requestAnimationFrame(frame);
  }catch(e){await s.end();throw e;}}};
 }
-prep.onclick=async()=>{prep.disabled=true;go.disabled=true;out.textContent='Preparing…';try{backend?.dispose();const next=canvas.cloneNode();canvas.replaceWith(next);canvas=next;config={engine:el('engine').value,triangles:Number(el('tris').value),batches:Number(el('batches').value),motion:el('motion').checked,requestedHz:72,scale:1};const data=geometry(config.triangles,config.batches);backend=await (config.engine==='three'?three(data):config.engine==='babylon'?babylon(data):raw(data,config.engine==='raw'));out.textContent='Ready: '+JSON.stringify(config);go.disabled=false;}catch(e){out.textContent='Prepare error: '+e.message;}finally{prep.disabled=false;}};
+prep.onclick=async()=>{prep.disabled=true;go.disabled=true;out.textContent='Preparing…';try{backend?.dispose();const next=canvas.cloneNode();canvas.replaceWith(next);canvas=next;config={scene:'contrast-arena-v2',engine:el('engine').value,triangles:Number(el('tris').value),batches:Number(el('batches').value),motion:el('motion').checked,requestedHz:72,scale:1};const data=geometry(config.triangles,config.batches);backend=await (config.engine==='three'?three(data):config.engine==='babylon'?babylon(data):raw(data,config.engine==='raw'));out.textContent='Ready: '+JSON.stringify(config);go.disabled=false;}catch(e){out.textContent='Prepare error: '+e.message;}finally{prep.disabled=false;}};
 go.onclick=async()=>{go.disabled=prep.disabled=true;try{if(!navigator.xr)throw Error('WebXR unavailable');await backend.enter();}catch(e){out.textContent='XR error: '+e.message;go.disabled=prep.disabled=false;}};
 for(const id of ['engine','tris','batches','motion'])el(id).onchange=()=>{go.disabled=true;};
 </script></html>
