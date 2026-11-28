@@ -36,7 +36,7 @@ function geometry(n,batches){
  return result;
 }
 async function request72(s){actualHz=s.frameRate||0;try{if(Math.abs(actualHz-72)<.1){rateNote='72 already active';return;}const hz=Array.from(s.supportedFrameRates||[]).find(v=>Math.abs(v-72)<.1);if(hz===undefined||!s.updateTargetFrameRate){rateNote='72 unsupported';return;}await s.updateTargetFrameRate(hz);rateNote='72 requested';}catch(e){rateNote='72 request failed: '+e.message;}}
-function begin(s){session=s;running=true;stop=false;last=start=frameCount=missing=angle=0;times=[];cpu=[];failure='';rateNote='pending';actualHz=s.frameRate||0;s.addEventListener('end',finish,{once:true});request72(s);}
+function begin(s){session=s;running=true;stop=false;last=start=frameCount=missing=angle=0;times=[];cpu=[];failure='';rateNote='pending';actualHz=s.frameRate||0;s.addEventListener('frameratechange',()=>{actualHz=s.frameRate||actualHz;});s.addEventListener('end',finish,{once:true});request72(s);}
 function tick(t,draw){
  if(!running||stop)return;
  try{
@@ -64,16 +64,19 @@ async function three(data){
  const mat=new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,toneMapped:false});
  for(const d of data){const g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(d.p,3));g.setAttribute('color',new T.BufferAttribute(d.c,3));const m=new T.Mesh(g,mat);m.frustumCulled=false;world.add(m);}
  r.compile(scene,cam);r.render(scene,cam);
- return {dispose(){r.setAnimationLoop(null);r.dispose();},async enter(){const s=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['layers']});try{await r.xr.setSession(s);info={path:'stereo',drawsPerFrame:config.batches*2,msaaRequested:true};begin(s);r.setAnimationLoop(t=>tick(t,a=>{world.rotation.y=a;r.render(scene,cam);info.drawsPerFrame=r.info.render.calls;}));s.addEventListener('end',()=>r.setAnimationLoop(null),{once:true});}catch(e){await s.end();throw e;}}};
+ return {dispose(){r.setAnimationLoop(null);r.dispose();},async enter(){const s=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['layers']});try{await r.xr.setSession(s);info={path:'stereo',drawsPerFrame:config.batches*2,msaaRequested:true,baseLayerAntialias:s.renderState.baseLayer?.antialias??null};begin(s);r.setAnimationLoop(t=>tick(t,a=>{world.rotation.y=a;r.render(scene,cam);info.drawsPerFrame=r.info.render.calls;}));s.addEventListener('end',()=>r.setAnimationLoop(null),{once:true});}catch(e){await s.end();throw e;}}};
 }
 async function babylon(data){
  await new Promise((resolve,reject)=>{if(window.BABYLON){resolve();return;}const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/babylonjs@8.0.0/babylon.js';s.onload=resolve;s.onerror=()=>reject(Error('Babylon CDN failed'));document.head.appendChild(s);});
  const B=window.BABYLON,e=new B.Engine(canvas,true,{alpha:false,stencil:false}),scene=new B.Scene(e);scene.useRightHandedSystem=true;scene.clearColor=new B.Color4(.61,.73,.82,1);
  const cam=new B.FreeCamera('camera',B.Vector3.Zero(),scene);cam.minZ=.05;cam.maxZ=60;cam.setTarget(new B.Vector3(0,0,-1));scene.activeCamera=cam;
- const world=new B.TransformNode('world',scene),mat=new B.StandardMaterial('unlit',scene);mat.disableLighting=true;mat.emissiveColor=B.Color3.White();mat.backFaceCulling=false;mat.specularColor=B.Color3.Black();
- for(const d of data){const m=new B.Mesh('patch',scene);const colors=new Float32Array(d.count*12),idx=new Uint32Array(d.count*3);for(let i=0;i<idx.length;i++){idx[i]=i;colors[i*4]=d.c[i*3];colors[i*4+1]=d.c[i*3+1];colors[i*4+2]=d.c[i*3+2];colors[i*4+3]=1;}m.setVerticesData(B.VertexBuffer.PositionKind,d.p);m.setVerticesData(B.VertexBuffer.ColorKind,colors);m.setIndices(idx);m.material=mat;m.parent=world;m.alwaysSelectAsActiveMesh=true;}
- const xr=await B.WebXRExperienceHelper.CreateAsync(scene);scene.render();
- return {dispose(){e.stopRenderLoop();e.dispose();},async enter(){await xr.enterXRAsync('immersive-vr','local',undefined,{optionalFeatures:[]});const s=xr.sessionManager.session;info={path:'stereo',drawsPerFrame:config.batches*2,msaaRequested:true};begin(s);const obs=scene.onBeforeRenderObservable.add(()=>{const t=xr.sessionManager.currentTimestamp;if(running&&Number.isFinite(t))tick(t,a=>{world.rotation.y=a;});});e.runRenderLoop(()=>{if(running)scene.render();});s.addEventListener('end',()=>{scene.onBeforeRenderObservable.remove(obs);e.stopRenderLoop();},{once:true});}};
+ const world=new B.TransformNode('world',scene);
+ B.Effect.ShadersStore['benchVertexShader']='attribute vec3 position;attribute vec4 color;uniform mat4 worldViewProjection;varying vec3 vColor;void main(){gl_Position=worldViewProjection*vec4(position,1.0);vColor=color.rgb;}';
+ B.Effect.ShadersStore['benchFragmentShader']='precision mediump float;varying vec3 vColor;void main(){gl_FragColor=vec4(vColor,1.0);}';
+ const mat=new B.ShaderMaterial('unlit',scene,'bench',{attributes:['position','color'],uniforms:['worldViewProjection']});mat.backFaceCulling=false;
+ for(const d of data){const m=new B.Mesh('patch',scene);const colors=new Float32Array(d.count*12),idx=new Uint32Array(d.count*3);for(let i=0;i<idx.length;i++){idx[i]=i;colors[i*4]=d.c[i*3];colors[i*4+1]=d.c[i*3+1];colors[i*4+2]=d.c[i*3+2];colors[i*4+3]=1;}m.setVerticesData(B.VertexBuffer.PositionKind,d.p);m.setVerticesData(B.VertexBuffer.ColorKind,colors);m.setIndices(idx);m.isUnIndexed=true;m.material=mat;m.parent=world;m.alwaysSelectAsActiveMesh=true;}
+ const xr=await B.WebXRExperienceHelper.CreateAsync(scene);xr.camera.compensateOnFirstFrame=false;scene.render();
+ return {dispose(){e.stopRenderLoop();e.dispose();},async enter(){await xr.enterXRAsync('immersive-vr','local',undefined,{optionalFeatures:[]});const s=xr.sessionManager.session;info={path:'stereo',drawsPerFrame:config.batches*2,msaaRequested:true,baseLayerAntialias:s.renderState.baseLayer?.antialias??null};begin(s);e.runRenderLoop(()=>{const t=xr.sessionManager.currentTimestamp;if(running&&Number.isFinite(t))tick(t,a=>{world.rotation.y=a;scene.render();});});s.addEventListener('end',()=>e.stopRenderLoop(),{once:true});}};
 }
 const vp=new Float32Array(32),mv=new Float32Array(16),rot=new Float32Array(16);
 function mul(out,a,b,off=0){for(let j=0;j<4;j++)for(let i=0;i<4;i++)out[off+j*4+i]=a[i]*b[j*4]+a[4+i]*b[j*4+1]+a[8+i]*b[j*4+2]+a[12+i]*b[j*4+3];}
@@ -96,7 +99,7 @@ async function raw(data,multi){
  if(multi){binding=new XRWebGLBinding(s,gl);layer=binding.createProjectionLayer({textureType:'texture-array',colorFormat:gl.RGBA8,depthFormat:gl.DEPTH_COMPONENT24,scaleFactor:1});s.updateRenderState({layers:[layer],depthNear:.05,depthFar:60});fb=gl.createFramebuffer();}
  else{layer=new XRWebGLLayer(s,gl,{antialias:true,alpha:false,depth:true,framebufferScaleFactor:1});s.updateRenderState({baseLayer:layer,depthNear:.05,depthFar:60});}
  const ref=await s.requestReferenceSpace('local');const samples=multi?Math.min(4,gl.getParameter(gl.MAX_SAMPLES)):null;if(multi&&samples<2)throw Error('MSAA not supported');
- info={path:multi?'hardware multiview':'stereo',drawsPerFrame:config.batches*(multi?1:2),msaaRequested:true,msaaSamples:multi?samples:null};begin(s);
+ info={path:multi?'hardware multiview':'stereo',drawsPerFrame:config.batches*(multi?1:2),msaaRequested:true,msaaSamples:multi?samples:null,baseLayerAntialias:multi?null:layer.antialias};begin(s);
  function frame(t,f){if(!running||stop)return;s.requestAnimationFrame(frame);tick(t,a=>{
  const pose=f.getViewerPose(ref);if(!pose)return false;
  const c=Math.cos(a),sn=Math.sin(a);rot.set([c,0,-sn,0,0,1,0,0,sn,0,c,0,0,0,0,1]);gl.useProgram(prog);
