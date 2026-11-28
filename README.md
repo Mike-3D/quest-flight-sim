@@ -96,3 +96,5 @@ v0.1: minimal world, cockpit, flight motion, thumbstick inputs, desktop controls
 - v0.10.11: prominent VR draw calls and triangle count, cumulative average and peak draw calls reset on diagnostic mode changes and XR session transitions. Existing renderer.info counters include both eyes in stereo; no extra render passes. Stable configuration unchanged.
 
 - v0.10.12: XR frame recorder (8192 samples, typed array), XR callback timestamps, wall arrival intervals, per-phase CPU times, aircraft angular increments, physics steps, panel flags, manual judder markers, mode and actual refresh. Right trigger marks, left trigger toggles optional live graph. Capture continues with panel off; post-XR report and JSON export. No GPU timing or compositor counters. Flight and static terrain unchanged.
+
+- v0.10.13: live frame timing graph shown by default on entry to VR, with time and millisecond labels, color legend, draw calls and triangle count. Left trigger switches to flight data; left stick hides panel. Cache-busted main.js URL.

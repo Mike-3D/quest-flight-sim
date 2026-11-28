@@ -534,7 +534,7 @@ function drawStats(){
   const ctx=statsCtx;
   ctx.fillStyle='#101c23';ctx.fillRect(0,0,768,512);
   ctx.strokeStyle='#477d83';ctx.lineWidth=5;ctx.strokeRect(5,5,758,502);
-  ctx.fillStyle='#8ddbd1';ctx.font='bold 35px monospace';ctx.fillText('FLIGHT DATA  v0.10.12',32,54);
+  ctx.fillStyle='#8ddbd1';ctx.font='bold 35px monospace';ctx.fillText('FLIGHT DATA  v0.10.13',32,54);
   const rows=[
     ['TAS',(speed*3.6).toFixed(0)+' km/h'],
     ['AGL',(plane.position.y-terrainHeight(plane.position.x,plane.position.z)).toFixed(0)+' m'],
@@ -556,7 +556,16 @@ function drawStats(){
   ctx.fillText('FPS '+fps.toFixed(0)+' | MAX '+peakFrameMs.toFixed(1)+' ms',32,421);
   ctx.fillText('PHYS '+physicsMs.toFixed(2)+' | LAND '+terrainMs.toFixed(2)+' ms',32,453);
   ctx.fillText((worldLocked&&diagMode===0?'STATIC':diagModes[diagMode])+' | '+(xrHz||'?')+'Hz | '+(diagMode===5?(timingMode?'STEP':'TIME'):timingNames[timingMode])+(refreshNote.includes('FAIL')||refreshNote.includes('UNSUPPORTED')?' !':''),32,487);
-  if(traceHud){ctx.fillStyle='#101c23';ctx.fillRect(12,62,744,342);ctx.fillStyle='#e2f8ed';ctx.font='22px monospace';ctx.fillText('XR yellow | callback blue | CPU orange',25,86);plotTrace(ctx,25,100,718,270,6);ctx.fillText('Red: marker | green: HUD upload',25,396);}
+  if(traceHud){
+    ctx.fillStyle='#101c23';ctx.fillRect(12,12,744,392);
+    ctx.textAlign='left';ctx.font='bold 32px monospace';ctx.fillStyle='#e2f8ed';ctx.fillText('FRAME TIMING | LAST 6s',25,48);
+    ctx.font='23px monospace';ctx.fillStyle='#f3dc82';ctx.fillText('XR',25,82);ctx.fillStyle='#78d6ff';ctx.fillText('CALLBACK',105,82);ctx.fillStyle='#f29470';ctx.fillText('CPU',265,82);ctx.fillStyle='#ff5577';ctx.fillText('MARK',370,82);ctx.fillStyle='#a0e0a0';ctx.fillText('HUD',490,82);
+    plotTrace(ctx,94,100,648,246,6);
+    const period=1000/(xrHz||72);ctx.font='19px monospace';ctx.fillStyle='#e2f8ed';
+    for(let k=0;k<=3;k++)ctx.fillText((k*period).toFixed(1),25,346-k*82+5);
+    for(let k=0;k<=6;k++){const xx=94+k*108;ctx.textAlign=k===6?'right':k===0?'left':'center';ctx.fillText(k===6?'NOW':'-'+(6-k)+'s',xx,371);}
+    ctx.textAlign='left';ctx.fillText('DC '+drawCalls+' | TRI '+drawTriangles.toLocaleString('en-US'),25,396);
+  }
   statsTexture.needsUpdate=true;
 }
 
@@ -752,7 +761,7 @@ function physicsStep(dt,controls){
 }
 // Fixed-size frame recorder: no per-frame object allocation or GPU readback.
 const traceN=8192,traceStride=12,trace=new Float64Array(traceN*traceStride);
-let traceCount=0,traceStart=0,tracePrevWall=0,traceMarker=false,markHeld=false,traceHud=false,traceSteps=0,graphHeld=false;
+let traceCount=0,traceStart=0,tracePrevWall=0,traceMarker=false,markHeld=false,traceHud=true,traceSteps=0,graphHeld=false;
 const traceQ=new THREE.Quaternion();let traceQValid=false;
 function traceReset(){traceCount=0;traceStart=0;tracePrevWall=0;traceMarker=false;markHeld=false;traceQValid=false;}
 function traceFrame(t,wall,dt,phys,land,hudCost,renderCost,steps,hudUpdated){
@@ -779,7 +788,7 @@ function plotTrace(ctx,x,y,w,h,seconds){
 }
 function exportTrace(){
  const rows=[];for(let j=Math.max(0,traceCount-traceN);j<traceCount;j++){const i=(j%traceN)*traceStride;rows.push(Array.from(trace.subarray(i,i+traceStride),v=>+v.toFixed(4)));}
- return {version:'0.10.12',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz'],rows};
+ return {version:'0.10.13',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz'],rows};
 }
 function showTraceReport(){
  const el=document.getElementById('traceReport'),cv=document.getElementById('traceGraph');if(!traceCount)return;
@@ -853,13 +862,13 @@ renderer.setAnimationLoop((time)=>{
     if(!renderer.xr.isPresenting){
     flightEl.textContent = `Скорость: ${(speed*3.6).toFixed(0)} км/ч · Газ: ${(power*100).toFixed(0)}% · AoA: ${(alpha*180/Math.PI).toFixed(1)}° · Slip: ${(beta*180/Math.PI).toFixed(1)}° · Высота над землёй: ${(plane.position.y-terrainHeight(plane.position.x,plane.position.z)).toFixed(0)} м`;
     inputEl.textContent = `Контроллеры: ${controls.controllers} · Правый: ${controls.steerX.toFixed(1)}, ${controls.steerY.toFixed(1)} · Левый: ${controls.throttle.toFixed(1)}`;
-    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.12: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
+    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.13: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
     }
   }
   const traceRenderStart=performance.now();drawDiagnosticFrame();
   traceFrame(time,traceWall,rawDt*1000,tracePhys,terrainCost,traceHudCost,performance.now()-traceRenderStart,traceStepCount,traceHudUpdated);
 });
-renderer.xr.addEventListener('sessionstart', () => { if(staticWorld&&worldLocked)reset();traceReset();resetRenderStats();syncRefresh(); const session=renderer.xr.getSession();session?.addEventListener('frameratechange',syncRefresh);refreshNote=''; lastTime = null; accumulator=0; previousPosition.copy(currentPosition); previousAttitude.copy(currentAttitude); hud.classList.add('hidden'); document.getElementById('reset').style.display='none'; toggleRefresh(); });
+renderer.xr.addEventListener('sessionstart', () => { if(staticWorld&&worldLocked)reset();traceReset();traceHud=true;panelEnabled=true;statsPanel.visible=true;resetRenderStats();syncRefresh(); const session=renderer.xr.getSession();session?.addEventListener('frameratechange',syncRefresh);refreshNote=''; lastTime = null; accumulator=0; previousPosition.copy(currentPosition); previousAttitude.copy(currentAttitude); hud.classList.add('hidden'); document.getElementById('reset').style.display='none'; toggleRefresh(); });
 renderer.xr.addEventListener('sessionend', () => { showTraceReport();resetRenderStats();physicsDt=1/180; xrHz=0;refreshNote='';lastTime = null; accumulator=0; previousPosition.copy(currentPosition); previousAttitude.copy(currentAttitude); hud.classList.remove('hidden'); document.getElementById('reset').style.display=''; });
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
