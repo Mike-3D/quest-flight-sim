@@ -36,10 +36,11 @@ function noise(x,z) {
 let geoKey='';
 try{geoKey=localStorage.getItem('linzKey')||'';}catch{}
 const geoEnabled=!!geoKey;
-const staticWorld=true; // Keep terrain static throughout this performance test.
+const staticWorld=new URLSearchParams(location.search).get('world')==='static';
+let initialWorldReady=false;
 let worldLocked=false, warmupQueue=null, warmupIndex=0;
 const worldStatus=document.getElementById('worldStatus');
-if(staticWorld)document.body.classList.add('world-loading');else worldStatus.textContent='DYNAMIC WORLD · streaming ON';
+document.body.classList.add('world-loading');
 if(geoEnabled){scene.fog.density=0.00010;camera.far=20000;camera.updateProjectionMatrix();}
 const geoZoom=14, geoN=2**geoZoom, geoLat=-43.045, geoLon=171.632;
 const geoX=(geoLon+180)/360*geoN;
@@ -128,7 +129,7 @@ let geoGround=0, geoActive=0, geoFailed=0, detailActive=0, geoError='';
 function geoHeight(x,z){
   const tx=geoX+x/geoSize,ty=geoY+(z-180)/geoSize;
   const tile=geoTiles.get(Math.floor(tx)+','+Math.floor(ty));
-  return tile?.dem?sampleDEM(tile.dem,tx-Math.floor(tx),ty-Math.floor(ty)):(worldLocked?(farSample(tx,ty)??geoGround):geoGround);
+  return tile?.dem?sampleDEM(tile.dem,tx-Math.floor(tx),ty-Math.floor(ty)):(farSample(tx,ty)??geoGround);
 }
 function terrainHeight(x,z) {
   if(geoEnabled)return geoHeight(x,z);
@@ -386,7 +387,7 @@ async function loadGeo(t){
   }catch{t.state='partial';geoFailed++;if(t.x===Math.floor(geoX)&&t.y===Math.floor(geoY)&&geoSpawnPending){geoSpawnPending=false;reset();}}finally{geoActive--;}
 }
 function checkStaticWorld(){
-  if(worldLocked)return;
+  if(initialWorldReady)return;
   if(!modelsSettled){worldStatus.textContent='Загрузка GLB кабины и экстерьера…';return;}
   const settled=t=>t.state==='ready'||t.state==='partial';
   const near=[...geoTiles.values()],far=[...farTiles.values()];
@@ -405,11 +406,11 @@ function checkStaticWorld(){
   importedCockpit.traverse(m=>{if(m.isMesh)meshes.push(m);});
   const flags=meshes.map(m=>m.frustumCulled);for(const m of meshes)m.frustumCulled=false;
   try{renderer.compile(scene,camera);renderer.render(scene,camera);}finally{meshes.forEach((m,i)=>m.frustumCulled=flags[i]);}
-  worldLocked=true;warmupQueue=null;
-  if(landWorker){landWorker.terminate();landWorker=null;}
+  initialWorldReady=true;worldLocked=staticWorld;warmupQueue=null;
+  if(staticWorld&&landWorker){landWorker.terminate();landWorker=null;}
   reset();lastTime=null;
   const failed=near.filter(t=>t.state==='partial').length+far.filter(t=>t.state==='partial').length+hd.filter(t=>t.detail==='failed').length;
-  worldStatus.textContent='STATIC WORLD READY · '+loaded+' tiles · '+failed+' errors · streaming OFF';document.body.classList.remove('world-loading');
+  worldStatus.textContent=(staticWorld?'STATIC WORLD READY':'DYNAMIC WORLD READY')+' · '+loaded+' tiles · '+failed+' errors · streaming '+(staticWorld?'OFF':'ON');document.body.classList.remove('world-loading');
 }
 function updateGeo(x,z){
   const cx=Math.floor(geoX+x/geoSize),cy=Math.floor(geoY+(z-180)/geoSize),need=new Set();
@@ -572,7 +573,7 @@ function drawStats(){
  const line1='SPD '+Math.round(speed*3.6)+'  AGL '+Math.round(plane.position.y-terrainHeight(plane.position.x,plane.position.z));
  const line2='FPS '+Math.round(fps)+'  DC '+drawCalls;
  const line3='TRI '+Math.round(drawTriangles/1000)+'k  '+(xrHz||'?')+'Hz';
- const line4=(worldLocked&&diagMode===0?'STATIC':diagModes[diagMode])+'  '+(timingMode?'SYNC':'RAW');
+ const line4=(diagMode===0?(staticWorld?'STATIC':'DYNAMIC'):diagModes[diagMode])+'  '+(timingMode?'SYNC':'RAW');
  const key=[line1,line2,line3,line4].join('|');
  if(!traceHud&&key===lastPanelKey)return false;
  lastPanelKey=traceHud?'':key;
@@ -620,15 +621,16 @@ function syncRefresh(){
   physicsDt=1/(xrHz>=60&&xrHz<=144?xrHz*2:180);
   lastTime=null;clockError=0;testStart=null;testPreviousTime=null;accumulator=0;previousPosition.copy(currentPosition);previousAttitude.copy(currentAttitude);
 }
-async function toggleRefresh(){
+async function toggleRefresh(initial=false){
   const session=renderer.xr.getSession();
   if(!session||refreshBusy)return;
-  if(Math.abs((session.frameRate||0)-72)<0.1){refreshNote='72 HZ';return;}
-  const target=Array.from(session.supportedFrameRates||[]).find(h=>Math.abs(h-72)<0.1);
-  if(typeof session.updateTargetFrameRate!=='function'||target===undefined){refreshNote='72 HZ UNSUPPORTED';return;}
+  const requested=initial?72:Math.abs((session.frameRate||xrHz||72)-72)<0.1?90:72;
+  if(Math.abs((session.frameRate||0)-requested)<0.1){refreshNote=requested+' HZ';return;}
+  const target=Array.from(session.supportedFrameRates||[]).find(h=>Math.abs(h-requested)<0.1);
+  if(typeof session.updateTargetFrameRate!=='function'||target===undefined){refreshNote=requested+' HZ UNSUPPORTED';return;}
   refreshBusy=true;
-  try{await session.updateTargetFrameRate(target);if(renderer.xr.getSession()===session){syncRefresh();refreshNote='72 HZ REQUESTED';}}
-  catch{refreshNote='72 HZ REQUEST FAILED';}finally{refreshBusy=false;}
+  try{await session.updateTargetFrameRate(target);if(renderer.xr.getSession()===session){syncRefresh();refreshNote=requested+' HZ REQUESTED';}}
+  catch{refreshNote=requested+' HZ REQUEST FAILED';}finally{refreshBusy=false;}
 }
 function drawDiagnosticFrame(){
   if(diagMode===0){testHorizon.visible=false;renderer.render(scene,camera);captureRenderStats();return;}
@@ -802,7 +804,7 @@ function plotTrace(ctx,x,y,w,h,seconds){
 }
 function exportTrace(){
  const rows=[];for(let j=Math.max(0,traceCount-traceN);j<traceCount;j++){const i=(j%traceN)*traceStride;rows.push(Array.from(trace.subarray(i,i+traceStride),v=>+v.toFixed(4)));}
- return {version:'0.10.14',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz'],rows};
+ return {version:'0.10.15',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz'],rows};
 }
 function showTraceReport(){
  const el=document.getElementById('traceReport'),cv=document.getElementById('traceGraph');if(!traceCount)return;
@@ -838,7 +840,7 @@ renderer.setAnimationLoop((time)=>{
   // Restore the authoritative physics state before sampling inputs or stepping.
   plane.position.copy(currentPosition);plane.quaternion.copy(currentAttitude);
   const controls=getControls();
-  if(!geoSpawnPending&&diagMode!==5&&(!staticWorld||worldLocked))accumulator+=dt;
+  if(initialWorldReady&&!geoSpawnPending&&diagMode!==5)accumulator+=dt;
   const startPhysics=performance.now();
   while(accumulator+1e-9>=physicsDt){
     previousPosition.copy(currentPosition);previousAttitude.copy(currentAttitude);
@@ -862,10 +864,10 @@ renderer.setAnimationLoop((time)=>{
   }
   const startTerrain=performance.now();
   streamTimer+=dt;
-  if(!worldLocked&&(staticWorld||diagMode<4||geoSpawnPending)){
-    if(!geoEnabled||streamTimer>=0.12){streamTimer=0;if(staticWorld)updateTerrain(0,180);else updateTerrain(plane.position.x,plane.position.z);}
+  if(!worldLocked&&(!initialWorldReady||diagMode<4||geoSpawnPending)){
+    if(!geoEnabled||streamTimer>=0.12){streamTimer=0;if(!initialWorldReady)updateTerrain(0,180);else updateTerrain(plane.position.x,plane.position.z);}
     if(geoEnabled)processTerrainWork();
-    if(staticWorld)checkStaticWorld();
+    if(!initialWorldReady)checkStaticWorld();
   }
   const terrainCost=performance.now()-startTerrain;
   terrainMs=terrainMs*0.9+terrainCost*0.1;terrainPeak=Math.max(terrainPeak,terrainCost);
@@ -876,13 +878,13 @@ renderer.setAnimationLoop((time)=>{
     if(!renderer.xr.isPresenting){
     flightEl.textContent = `Скорость: ${(speed*3.6).toFixed(0)} км/ч · Газ: ${(power*100).toFixed(0)}% · AoA: ${(alpha*180/Math.PI).toFixed(1)}° · Slip: ${(beta*180/Math.PI).toFixed(1)}° · Высота над землёй: ${(plane.position.y-terrainHeight(plane.position.x,plane.position.z)).toFixed(0)} м`;
     inputEl.textContent = `Контроллеры: ${controls.controllers} · Правый: ${controls.steerX.toFixed(1)}, ${controls.steerY.toFixed(1)} · Левый: ${controls.throttle.toFixed(1)}`;
-    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.14: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
+    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.15: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
     }
   }
   const traceRenderStart=performance.now();drawDiagnosticFrame();
   traceFrame(time,traceWall,rawDt*1000,tracePhys,terrainCost,traceHudCost,performance.now()-traceRenderStart,traceStepCount,traceHudUpdated);
 });
-renderer.xr.addEventListener('sessionstart', () => { if(staticWorld&&worldLocked)reset();traceReset();traceHud=false;lastPanelKey='';panelEnabled=true;statsPanel.visible=true;resetRenderStats();syncRefresh(); const session=renderer.xr.getSession();session?.addEventListener('frameratechange',syncRefresh);refreshNote=''; lastTime = null; accumulator=0; previousPosition.copy(currentPosition); previousAttitude.copy(currentAttitude); hud.classList.add('hidden'); document.getElementById('reset').style.display='none'; toggleRefresh(); });
+renderer.xr.addEventListener('sessionstart', () => { if(staticWorld&&worldLocked)reset();traceReset();traceHud=false;lastPanelKey='';panelEnabled=true;statsPanel.visible=true;resetRenderStats();syncRefresh(); const session=renderer.xr.getSession();session?.addEventListener('frameratechange',syncRefresh);refreshNote=''; lastTime = null; accumulator=0; previousPosition.copy(currentPosition); previousAttitude.copy(currentAttitude); hud.classList.add('hidden'); document.getElementById('reset').style.display='none'; toggleRefresh(true); });
 renderer.xr.addEventListener('sessionend', () => { showTraceReport();resetRenderStats();physicsDt=1/180; xrHz=0;refreshNote='';lastTime = null; accumulator=0; previousPosition.copy(currentPosition); previousAttitude.copy(currentAttitude); hud.classList.remove('hidden'); document.getElementById('reset').style.display=''; });
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;

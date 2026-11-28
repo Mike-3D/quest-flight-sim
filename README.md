@@ -100,3 +100,5 @@ v0.1: minimal world, cockpit, flight motion, thumbstick inputs, desktop controls
 - v0.10.13: live frame timing graph shown by default on entry to VR, with time and millisecond labels, color legend, draw calls and triangle count. Left trigger switches to flight data; left stick hides panel. Cache-busted main.js URL.
 
 - v0.10.14: original Cockpit_01 and Exterior_01 GLB restored, including original mirrors/transform. Wait for model loads and warm up model textures and geometry before static world ready. HUD reduced from 768x512 to 256x128, refresh at most 1 Hz, skip unchanged text, live graph off by default; trace still records every XR frame. Static terrain, 72 Hz request, MSAA and physics unchanged.
+
+- v0.10.15: Dynamic terrain streaming restored by default; ?world=static retains locked world for comparison. Both modes preload initial terrain and original GLBs before enabling VR; dynamic retains worker and resumes streaming. Y/H toggles actual 72/90 Hz (72 requested on entry). Reduced HUD unchanged. Trace includes world mode.
