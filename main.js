@@ -91,21 +91,65 @@ function scheduleMesh(t,isFar){
 function installPhoto(t,isFar,source,level){
  return new Promise(resolve=>{textureReady.push({t,isFar,source,level,resolve});});
 }
-function applyPhoto(job){
- const {t,isFar,source,level}=job;
- if(!isCurrent(t,isFar)){source.close?.();job.resolve(false);return;}
- let tex;
- if(source.rgba){tex=new THREE.DataTexture(source.rgba,source.w,source.h,THREE.RGBAFormat);tex.flipY=true;tex.generateMipmaps=true;tex.minFilter=THREE.LinearMipmapLinearFilter;tex.magFilter=THREE.LinearFilter;tex.needsUpdate=true;}
- else{const cv=document.createElement('canvas');cv.width=source.width;cv.height=source.height;cv.getContext('2d').drawImage(source,0,0);source.close?.();tex=new THREE.CanvasTexture(cv);}
- tex.colorSpace=THREE.SRGBColorSpace;tex.anisotropy=Math.min(level>14?8:4,renderer.capabilities.getMaxAnisotropy());
- if(t.mesh.material!==geoMat){t.mesh.material.map?.dispose();t.mesh.material.dispose();}
- t.mesh.material=new THREE.MeshBasicMaterial({map:tex});t.photo=true;t.photoZoom=level;job.resolve(true);
+// Reusable GPU allocations. Source pixels are staged into a non-rendered DataTexture.
+const photoPools=new Map(),photoSpareTargets=new Map([[256,8],[1024,2]]);
+const photoChunkBytes=64*1024;
+let photoJob=null,photoBytesFrame=0,photoAllocFrame=0,photoLampUntil=0;
+const photoStage=new THREE.DataTexture(new Uint8Array(photoChunkBytes),1,1);
+const photoDst=new THREE.Vector2();
+function poolFor(w,h){const key=w+'x'+h;let p=photoPools.get(key);if(!p){p=[];photoPools.set(key,p);}return p;}
+function allocatePhoto(w,h){
+ const tex=new THREE.DataTexture(new Uint8Array(w*h*4),w,h,THREE.RGBAFormat);
+ tex.colorSpace=THREE.SRGBColorSpace;tex.flipY=false;tex.generateMipmaps=false;tex.minFilter=THREE.LinearFilter;tex.magFilter=THREE.LinearFilter;tex.needsUpdate=true;
+ tex.userData.pooledPhoto=true;renderer.initTexture(tex);photoAllocFrame+=w*h*4;return tex;
+}
+function releasePhoto(tex){
+ if(!tex)return;
+ if(!tex.userData.pooledPhoto){tex.dispose();return;}
+ const p=poolFor(tex.image.width,tex.image.height),cap=photoSpareTargets.get(tex.image.width)||2;
+ if(p.length<cap)p.push(tex);else tex.dispose();
+}
+function beginPhoto(job){
+ const {t,isFar,source}=job;
+ if(!isCurrent(t,isFar)){source.close?.();job.resolve(false);return null;}
+ let data,w,h;
+ if(source.rgba){data=source.rgba;w=source.w;h=source.h;}
+ else{w=source.width;h=source.height;const cv=document.createElement('canvas');cv.width=w;cv.height=h;const cx=cv.getContext('2d',{willReadFrequently:true});cx.drawImage(source,0,0);source.close?.();data=cx.getImageData(0,0,w,h).data;}
+ const tex=poolFor(w,h).pop()||allocatePhoto(w,h);
+ return {...job,data,w,h,tex,row:0};
+}
+function processPhoto(){
+ if(!photoJob){if(!textureReady.length)return false;const job=textureReady.shift();try{photoJob=beginPhoto(job);}catch(e){job.source.close?.();job.resolve(false);geoError='Photo: '+e.message;}if(!photoJob)return true;}
+ const j=photoJob;
+ if(!isCurrent(j.t,j.isFar)){releasePhoto(j.tex);j.resolve(false);photoJob=null;return true;}
+ try{
+  const stride=j.w*4,rows=Math.min(j.h-j.row,Math.max(1,Math.floor(photoChunkBytes/stride)));
+  // Canvas/worker rows are top-down; GPU UV origin is bottom-up.
+  const data=photoStage.image.data;
+  for(let r=0;r<rows;r++){const src=(j.h-1-j.row-r)*stride;data.set(j.data.subarray(src,src+stride),r*stride);}
+  photoStage.image.width=j.w;photoStage.image.height=rows;
+  photoDst.set(0,j.row);
+  renderer.copyTextureToTexture(photoStage,j.tex,null,photoDst);
+  photoBytesFrame+=rows*stride;j.row+=rows;
+  if(j.row===j.h){
+   const t=j.t;
+   if(t.mesh.material!==geoMat){const old=t.mesh.material.map;t.mesh.material.map=j.tex;releasePhoto(old);}
+   else t.mesh.material=new THREE.MeshBasicMaterial({map:j.tex});
+   t.photo=true;t.photoZoom=j.level;j.resolve(true);photoJob=null;
+  }
+ }catch(e){releasePhoto(j.tex);j.resolve(false);photoJob=null;geoError='GPU photo: '+e.message;}
+ return true;
+}
+function warmPhotoPool(){
+ if(!geoEnabled||staticWorld)return false;
+ for(const [size,count] of photoSpareTargets){const p=poolFor(size,size);if(p.length<count){p.push(allocatePhoto(size,size));return true;}}
+ return false;
 }
 function queueFar(t){if(t){t.meshVersion=(t.meshVersion||0)+1;farDirty.add(t);}}
 function queueNear(t){if(t){t.meshVersion=(t.meshVersion||0)+1;nearDirty.add(t);}}
 function processTerrainWork(){
  // One GPU-facing installation per frame; network and worker jobs are asynchronous.
- if(textureReady.length){applyPhoto(textureReady.shift());return;}
+ if(photoJob||textureReady.length){processPhoto();return;}
  if(meshReady.length){
   const {t,isFar,version,r}=meshReady.shift();
   if(isCurrent(t,isFar)&&version===(t.meshVersion||0)){
@@ -332,7 +376,7 @@ function updateFar(cx,cy){
         const t={id,x,y,mesh,state:'queued',abort:new AbortController()};farTiles.set(id,t);rebuildFar(t);
       }
     }
-    for(const [id,t] of farTiles)if(!need.has(id)){t.abort.abort();scene.remove(t.mesh);t.mesh.geometry.dispose();if(t.mesh.material!==geoMat){t.mesh.material.map?.dispose();t.mesh.material.dispose();}farTiles.delete(id);landWorker?.postMessage({type:'drop',far:true,key:id});}
+    for(const [id,t] of farTiles)if(!need.has(id)){t.abort.abort();scene.remove(t.mesh);t.mesh.geometry.dispose();if(t.mesh.material!==geoMat){releasePhoto(t.mesh.material.map);t.mesh.material.dispose();}farTiles.delete(id);landWorker?.postMessage({type:'drop',far:true,key:id});}
     for(const t of farTiles.values())queueFar(t);
   }
   if(farActive<2){const q=[...farTiles.values()].filter(t=>t.state==='queued').sort((a,b)=>Math.hypot(a.x-fx,a.y-fy)-Math.hypot(b.x-fx,b.y-fy));while(farActive<2&&q.length)loadFar(q.shift());}
@@ -359,7 +403,7 @@ async function upgradePhoto(t){
       source=cv;
     }
     if(!isCurrent(t,false))return;
-    if(await installPhoto(t,false,source,level))t.detail='ready';
+    t.detail=await installPhoto(t,false,source,level)?'ready':'failed';
   }catch(e){t.detail='failed';if(!t.abort.signal.aborted)geoError='HD: '+e.message;}finally{detailActive--;}
 }
 async function loadGeo(t){
@@ -395,17 +439,18 @@ function checkStaticWorld(){
   const hd=near.filter(t=>Math.abs(t.x-cx)<=1&&Math.abs(t.y-cy)<=1&&t.photo);
   const loaded=near.filter(settled).length+far.filter(settled).length;
   const total=geoEnabled?98:0;
-  const pending=nearDirty.size+farDirty.size+meshReady.length+textureReady.length+workerBusy+workerRequests.size;
+  const pending=nearDirty.size+farDirty.size+meshReady.length+textureReady.length+workerBusy+workerRequests.size+(photoJob?1:0);
   const ready=!geoEnabled||(!geoSpawnPending&&near.length===49&&far.length===49&&loaded===98&&hd.every(t=>t.detail==='ready'||t.detail==='failed')&&!geoActive&&!farActive&&!detailActive&&!pending);
   if(!ready){worldStatus.textContent='STATIC WORLD: загрузка '+loaded+'/'+total+' · HD '+hd.filter(t=>t.detail==='ready').length+'/'+hd.length+' · очередь '+pending;return;}
   // Warm up every texture, even when it is outside the initial camera frustum.
   if(!warmupQueue){const textures=new Set([...near,...far].map(t=>t.mesh.material.map).filter(Boolean));importedCockpit.traverse(m=>{if(m.isMesh)for(const mat of (Array.isArray(m.material)?m.material:[m.material]))for(const v of Object.values(mat))if(v?.isTexture)textures.add(v);});warmupQueue=[...textures];warmupIndex=0;}
   if(warmupIndex<warmupQueue.length){renderer.initTexture(warmupQueue[warmupIndex++]);worldStatus.textContent='STATIC WORLD: GPU '+warmupIndex+'/'+warmupQueue.length;return;}
+  if(warmPhotoPool()){worldStatus.textContent='GPU: резерв текстур';return;}
   // Upload geometry and compile shaders for every terrain mesh before the flight.
   const meshes=geoEnabled?[...near,...far].map(t=>t.mesh):[...chunks.values()];
   importedCockpit.traverse(m=>{if(m.isMesh)meshes.push(m);});
   const flags=meshes.map(m=>m.frustumCulled);for(const m of meshes)m.frustumCulled=false;
-  try{renderer.compile(scene,camera);renderer.render(scene,camera);}finally{meshes.forEach((m,i)=>m.frustumCulled=flags[i]);}
+  try{drawStats();renderer.compile(scene,camera);renderer.render(scene,camera);graphGroup.visible=true;glyphMesh.visible=false;renderer.render(scene,camera);graphGroup.visible=false;glyphMesh.visible=true;}finally{meshes.forEach((m,i)=>m.frustumCulled=flags[i]);}
   initialWorldReady=true;worldLocked=staticWorld;warmupQueue=null;
   if(staticWorld&&landWorker){landWorker.terminate();landWorker=null;}
   reset();lastTime=null;
@@ -426,7 +471,7 @@ function updateGeo(x,z){
       geoTiles.set(id,{id,x:tx,y:ty,mesh,state:'queued',abort:new AbortController()});changed.push([tx,ty]);
     }
   }
-  for(const [id,t] of geoTiles)if(!need.has(id)){t.abort.abort();scene.remove(t.mesh);t.mesh.geometry.dispose();if(t.mesh.material!==geoMat){t.mesh.material.map?.dispose();t.mesh.material.dispose();}geoTiles.delete(id);landWorker?.postMessage({type:'drop',far:false,key:id});changed.push([t.x,t.y]);}
+  for(const [id,t] of geoTiles)if(!need.has(id)){t.abort.abort();scene.remove(t.mesh);t.mesh.geometry.dispose();if(t.mesh.material!==geoMat){releasePhoto(t.mesh.material.map);t.mesh.material.dispose();}geoTiles.delete(id);landWorker?.postMessage({type:'drop',far:false,key:id});changed.push([t.x,t.y]);}
   if(moved){const intersects=(t,b)=>b&&t.x*4<b.x1&&(t.x+1)*4>b.x0&&t.y*4<b.y1&&(t.y+1)*4>b.y0;for(const t of farTiles.values())if(intersects(t,oldBounds)||intersects(t,nearBounds))queueFar(t);refreshNearBorder();}
   for(const [tx,ty] of changed)refreshGeoNeighbors(tx,ty);
   if(!geoSpawnPending)updateFar(cx,cy);
@@ -554,36 +599,43 @@ cameraRig.add(camera);
 camera.position.set(0, 0, 0);
 camera.rotation.set(0, 0, 0);
  // Aircraft-fixed diagnostic display, independent of headset orientation.
-const statsCanvas=document.createElement('canvas');
-statsCanvas.width=256;statsCanvas.height=128;
-const statsCtx=statsCanvas.getContext('2d');
-const statsTexture=new THREE.CanvasTexture(statsCanvas);
-statsTexture.colorSpace=THREE.SRGBColorSpace;
-statsTexture.generateMipmaps=false;
-statsTexture.minFilter=THREE.LinearFilter;
-const statsPanel=new THREE.Mesh(new THREE.PlaneGeometry(0.28,0.14),new THREE.MeshBasicMaterial({map:statsTexture,side:THREE.DoubleSide,toneMapped:false,depthTest:false,depthWrite:false}));
-statsPanel.renderOrder=1000;
-statsPanel.position.set(0.39,0.75,-0.09);
-statsPanel.rotation.y=-0.48;
-statsPanel.rotation.x=-0.10;
-plane.add(statsPanel);
+// Immutable glyph atlas: no canvas drawing or texture uploads during flight.
+const glyphs=' 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ.-+%/?';
+const atlas=document.createElement('canvas');atlas.width=512;atlas.height=128;
+const ac=atlas.getContext('2d');ac.fillStyle='#101c23';ac.fillRect(0,0,512,128);ac.fillStyle='#e2f8ed';ac.font='bold 23px monospace';ac.textAlign='center';ac.textBaseline='middle';
+for(let i=0;i<glyphs.length;i++)ac.fillText(glyphs[i],(i%16)*32+16,Math.floor(i/16)*32+16);
+const statsTexture=new THREE.CanvasTexture(atlas);statsTexture.colorSpace=THREE.SRGBColorSpace;statsTexture.generateMipmaps=false;statsTexture.minFilter=THREE.LinearFilter;
+renderer.initTexture(statsTexture);
+const statsPanel=new THREE.Group();statsPanel.position.set(.39,.75,-.09);statsPanel.rotation.y=-.48;statsPanel.rotation.x=-.10;plane.add(statsPanel);
+const glyphCols=22,glyphRows=4,glyphCount=glyphCols*glyphRows;
+const glyphPos=new Float32Array(glyphCount*12),glyphUV=new Float32Array(glyphCount*8),glyphIndex=new Uint16Array(glyphCount*6);
+for(let i=0;i<glyphCount;i++){const x=-.14+i%glyphCols*.28/glyphCols,y=.07-Math.floor(i/glyphCols)*.035,w=.28/glyphCols,h=.035;glyphPos.set([x,y-h,0,x+w,y-h,0,x+w,y,0,x,y,0],i*12);const k=i*4;glyphIndex.set([k,k+1,k+2,k,k+2,k+3],i*6);}
+const glyphGeo=new THREE.BufferGeometry();glyphGeo.setAttribute('position',new THREE.BufferAttribute(glyphPos,3));glyphGeo.setAttribute('uv',new THREE.BufferAttribute(glyphUV,2).setUsage(THREE.DynamicDrawUsage));glyphGeo.setIndex(new THREE.BufferAttribute(glyphIndex,1));
+const glyphMesh=new THREE.Mesh(glyphGeo,new THREE.MeshBasicMaterial({map:statsTexture,side:THREE.DoubleSide,toneMapped:false,depthTest:false,depthWrite:false}));glyphMesh.renderOrder=1000;glyphMesh.frustumCulled=false;statsPanel.add(glyphMesh);
+const graphGroup=new THREE.Group();graphGroup.visible=false;statsPanel.add(graphGroup);
+const graphBack=new THREE.Mesh(new THREE.PlaneGeometry(.28,.14),new THREE.MeshBasicMaterial({color:0x101c23,depthTest:false,depthWrite:false}));graphBack.renderOrder=1000;graphGroup.add(graphBack);
+const graphCapacity=800,graphLines=[];
+for(const color of [0xf3dc82,0x78d6ff,0xf29470,0xff5577]){
+ const g=new THREE.BufferGeometry(),attr=new THREE.BufferAttribute(new Float32Array(graphCapacity*6),3).setUsage(THREE.DynamicDrawUsage);g.setAttribute('position',attr);g.setDrawRange(0,0);const l=new THREE.LineSegments(g,new THREE.LineBasicMaterial({color,depthTest:false,depthWrite:false,toneMapped:false}));l.frustumCulled=false;l.renderOrder=1001;graphGroup.add(l);graphLines.push(l);
+}
+const uploadLampMat=new THREE.MeshBasicMaterial({color:0x36df69,depthTest:false,depthWrite:false,toneMapped:false});
+const uploadLamp=new THREE.Mesh(new THREE.CircleGeometry(.008,12),uploadLampMat);uploadLamp.position.set(.20,.79,-.13);uploadLamp.rotation.y=-.25;uploadLamp.renderOrder=1002;plane.add(uploadLamp);
 let lastPanelKey='';
 function drawStats(){
- const ctx=statsCtx;
- const line1='SPD '+Math.round(speed*3.6)+'  AGL '+Math.round(plane.position.y-terrainHeight(plane.position.x,plane.position.z));
- const line2='FPS '+Math.round(fps)+'  DC '+drawCalls;
- const line3='TRI '+Math.round(drawTriangles/1000)+'k  '+(xrHz||'?')+'Hz';
- const line4=(diagMode===0?(staticWorld?'STATIC':'DYNAMIC'):diagModes[diagMode])+'  '+(timingMode?'SYNC':'RAW');
- const key=[line1,line2,line3,line4].join('|');
- if(!traceHud&&key===lastPanelKey)return false;
- lastPanelKey=traceHud?'':key;
- ctx.fillStyle='#101c23';ctx.fillRect(0,0,256,128);
- ctx.fillStyle='#e2f8ed';ctx.textAlign='left';ctx.font='bold 17px monospace';
- if(traceHud){ctx.font='12px monospace';ctx.fillText('XR / CALLBACK / CPU',5,13);plotTrace(ctx,5,18,246,83,6);ctx.fillText('6s   FPS '+Math.round(fps)+' DC '+drawCalls,5,121);}
- else{ctx.fillText(line1,6,23);ctx.fillText(line2,6,50);ctx.fillText(line3,6,77);ctx.fillText(line4,6,104);}
- statsTexture.needsUpdate=true;return true;
+ glyphMesh.visible=!traceHud;graphGroup.visible=traceHud;
+ if(traceHud){
+  const end=traceCount,newest=end?trace[((end-1)%traceN)*traceStride]:0,begin=newest-6000,period=1000/(xrHz||72);
+  let first=end;while(first>Math.max(0,end-traceN)&&trace[((first-1)%traceN)*traceStride]>=begin)first--;
+  first=Math.max(first,end-graphCapacity);
+  for(let k=0;k<4;k++){const g=graphLines[k].geometry,attr=g.attributes.position;let n=0,px=0,py=0;for(let j=first;j<end;j++){const i=(j%traceN)*traceStride,x=-.135+.27*(trace[i]-begin)/6000;const v=k===0?trace[i+1]:k===1?trace[i+2]:trace[i+3]+trace[i+4]+trace[i+5]+trace[i+6],y=-.065+.13*Math.min(1,v/(3*period));if(k===3){if(trace[i+9]&2){attr.array.set([x,-.065,.001,x,.065,.001],n*3);n+=2;}}else if(j>first){attr.array.set([px,py,.001,x,y,.001],n*3);n+=2;}px=x;py=y;}g.setDrawRange(0,n);attr.needsUpdate=true;}
+  lastPanelKey='';return true;
+ }
+ const lines=['SPD '+Math.round(speed*3.6)+' AGL '+Math.round(plane.position.y-terrainHeight(plane.position.x,plane.position.z)),'FPS '+Math.round(fps)+' DC '+drawCalls,'TRI '+Math.round(drawTriangles/1000)+'K '+(xrHz||'?')+'HZ',(diagMode===0?(staticWorld?'STATIC':'DYNAMIC'):diagModes[diagMode])+' '+(timingMode?'SYNC':'RAW')];
+ const key=lines.map(l=>l.padEnd(glyphCols).slice(0,glyphCols)).join('');
+ if(key===lastPanelKey)return false;lastPanelKey=key;
+ for(let i=0;i<glyphCount;i++){const n=Math.max(0,glyphs.indexOf(key[i])),u=(n%16)/16,v=1-Math.floor(n/16)/4;glyphUV.set([u,v-.25,u+1/16,v-.25,u+1/16,v,u,v],i*8);}
+ glyphGeo.attributes.uv.needsUpdate=true;return true;
 }
-
 
 function axisValue(gamepad, preferred, fallback) {
   const a = gamepad.axes;
@@ -776,7 +828,7 @@ function physicsStep(dt,controls){
   }else lastStatus='';
 }
 // Fixed-size frame recorder: no per-frame object allocation or GPU readback.
-const traceN=8192,traceStride=12,trace=new Float64Array(traceN*traceStride);
+const traceN=8192,traceStride=14,trace=new Float64Array(traceN*traceStride);
 let traceCount=0,traceStart=0,tracePrevWall=0,traceMarker=false,markHeld=false,traceHud=false,traceSteps=0,graphHeld=false;
 const traceQ=new THREE.Quaternion();let traceQValid=false;
 function traceReset(){traceCount=0;traceStart=0;tracePrevWall=0;traceMarker=false;markHeld=false;traceQValid=false;}
@@ -788,7 +840,7 @@ function traceFrame(t,wall,dt,phys,land,hudCost,renderCost,steps,hudUpdated){
  trace[i+3]=phys;trace[i+4]=land;trace[i+5]=hudCost;trace[i+6]=renderCost;
  trace[i+7]=traceQValid?2*Math.acos(Math.min(1,Math.abs(traceQ.dot(plane.quaternion))))*180/Math.PI:0;
  trace[i+8]=steps;trace[i+9]=(hudUpdated?1:0)|(traceMarker?2:0)|(panelEnabled?4:0);
- trace[i+10]=diagMode;trace[i+11]=xrHz||72;
+ trace[i+10]=diagMode;trace[i+11]=xrHz||72;trace[i+12]=photoBytesFrame;trace[i+13]=photoAllocFrame;
  traceQ.copy(plane.quaternion);traceQValid=true;tracePrevWall=wall;traceMarker=false;traceCount++;
 }
 function plotTrace(ctx,x,y,w,h,seconds){
@@ -800,16 +852,16 @@ function plotTrace(ctx,x,y,w,h,seconds){
  for(let k=1;k<=3;k++){const yy=y+h-h*k*period/top;ctx.beginPath();ctx.moveTo(x,yy);ctx.lineTo(x+w,yy);ctx.stroke();}
  const colors=['#f3dc82','#78d6ff','#f29470'];
  for(let k=0;k<3;k++){ctx.beginPath();ctx.strokeStyle=colors[k];ctx.lineWidth=2;for(let j=first;j<end;j++){const i=(j%traceN)*traceStride,xx=x+w*(trace[i]-start)/(seconds*1000),value=k===0?trace[i+1]:k===1?trace[i+2]:trace[i+3]+trace[i+4]+trace[i+5]+trace[i+6],yy=y+h-h*Math.min(top,value)/top;if(j===first)ctx.moveTo(xx,yy);else ctx.lineTo(xx,yy);}ctx.stroke();}
- for(let j=first;j<end;j++){const i=(j%traceN)*traceStride,xx=x+w*(trace[i]-start)/(seconds*1000);if(trace[i+9]&2){ctx.strokeStyle='#ff5577';ctx.beginPath();ctx.moveTo(xx,y);ctx.lineTo(xx,y+h);ctx.stroke();}else if(trace[i+9]&1){ctx.fillStyle='#a0e0a0';ctx.fillRect(xx,y+h-5,2,5);}}
+ for(let j=first;j<end;j++){const i=(j%traceN)*traceStride,xx=x+w*(trace[i]-start)/(seconds*1000);if(trace[i+12]||trace[i+13]){ctx.fillStyle='#ff3030';ctx.fillRect(xx,y+h-10,2,5);}if(trace[i+9]&2){ctx.strokeStyle='#ff5577';ctx.beginPath();ctx.moveTo(xx,y);ctx.lineTo(xx,y+h);ctx.stroke();}else if(trace[i+9]&1){ctx.fillStyle='#a0e0a0';ctx.fillRect(xx,y+h-5,2,5);}}
 }
 function exportTrace(){
  const rows=[];for(let j=Math.max(0,traceCount-traceN);j<traceCount;j++){const i=(j%traceN)*traceStride;rows.push(Array.from(trace.subarray(i,i+traceStride),v=>+v.toFixed(4)));}
- return {version:'0.10.15',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz'],rows};
+ return {version:'0.10.16',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes'],rows};
 }
 function showTraceReport(){
  const el=document.getElementById('traceReport'),cv=document.getElementById('traceGraph');if(!traceCount)return;
  el.hidden=false;plotTrace(cv.getContext('2d'),0,0,cv.width,cv.height,10);
- document.getElementById('traceInfo').textContent='Frames: '+Math.min(traceCount,traceN)+' · last 10 s graph · yellow XR, blue callback, orange CPU, red marker, green HUD';
+ document.getElementById('traceInfo').textContent='Frames: '+Math.min(traceCount,traceN)+' · last 10 s graph · yellow XR, blue callback, orange CPU, red marker, green HUD geometry, red bottom GPU photo';
 }
 document.getElementById('traceCopy').onclick=async()=>{try{await navigator.clipboard.writeText(JSON.stringify(exportTrace()));document.getElementById('traceInfo').textContent='Copied';}catch(e){document.getElementById('traceInfo').textContent=e.message;}};
 document.getElementById('traceDownload').onclick=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify(exportTrace())],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='quest-frame-trace.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
@@ -817,6 +869,7 @@ document.getElementById('traceDownload').onclick=()=>{const url=URL.createObject
 let lastTime=null,hudTimer=0;
 let physicsDt=1/180; // Two fixed physics substeps per nominal 90 Hz XR frame.
 renderer.setAnimationLoop((time)=>{
+  photoBytesFrame=photoAllocFrame=0;
   const traceWall=performance.now();let traceHudCost=0,traceHudUpdated=false,traceStepCount=0;
   const rawDt=lastTime===null?0:Math.max(0,(time-lastTime)/1000);
   let dt=Math.min(rawDt,0.10);
@@ -878,9 +931,11 @@ renderer.setAnimationLoop((time)=>{
     if(!renderer.xr.isPresenting){
     flightEl.textContent = `Скорость: ${(speed*3.6).toFixed(0)} км/ч · Газ: ${(power*100).toFixed(0)}% · AoA: ${(alpha*180/Math.PI).toFixed(1)}° · Slip: ${(beta*180/Math.PI).toFixed(1)}° · Высота над землёй: ${(plane.position.y-terrainHeight(plane.position.x,plane.position.z)).toFixed(0)} м`;
     inputEl.textContent = `Контроллеры: ${controls.controllers} · Правый: ${controls.steerX.toFixed(1)}, ${controls.steerY.toFixed(1)} · Левый: ${controls.throttle.toFixed(1)}`;
-    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.15: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
+    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.16: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
     }
   }
+  if(photoBytesFrame||photoAllocFrame)photoLampUntil=performance.now()+250;
+  uploadLampMat.color.setHex((photoJob||performance.now()<photoLampUntil)?0xff3030:0x36df69);
   const traceRenderStart=performance.now();drawDiagnosticFrame();
   traceFrame(time,traceWall,rawDt*1000,tracePhys,terrainCost,traceHudCost,performance.now()-traceRenderStart,traceStepCount,traceHudUpdated);
 });
