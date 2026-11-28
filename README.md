@@ -94,3 +94,5 @@ v0.1: minimal world, cockpit, flight motion, thumbstick inputs, desktop controls
 - v0.10.10: static world only for performance test; request 72 Hz automatically on XR session start, Y/H retries if needed; MSAA enabled, XR scale unchanged; temporary seven-piece unlit cockpit, no cockpit/exterior GLB loads. Flight physics and terrain quality unchanged. Actual refresh rate is reported by the XR session.
 
 - v0.10.11: prominent VR draw calls and triangle count, cumulative average and peak draw calls reset on diagnostic mode changes and XR session transitions. Existing renderer.info counters include both eyes in stereo; no extra render passes. Stable configuration unchanged.
+
+- v0.10.12: XR frame recorder (8192 samples, typed array), XR callback timestamps, wall arrival intervals, per-phase CPU times, aircraft angular increments, physics steps, panel flags, manual judder markers, mode and actual refresh. Right trigger marks, left trigger toggles optional live graph. Capture continues with panel off; post-XR report and JSON export. No GPU timing or compositor counters. Flight and static terrain unchanged.

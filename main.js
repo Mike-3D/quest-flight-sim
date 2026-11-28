@@ -534,7 +534,7 @@ function drawStats(){
   const ctx=statsCtx;
   ctx.fillStyle='#101c23';ctx.fillRect(0,0,768,512);
   ctx.strokeStyle='#477d83';ctx.lineWidth=5;ctx.strokeRect(5,5,758,502);
-  ctx.fillStyle='#8ddbd1';ctx.font='bold 35px monospace';ctx.fillText('FLIGHT DATA  v0.10.11',32,54);
+  ctx.fillStyle='#8ddbd1';ctx.font='bold 35px monospace';ctx.fillText('FLIGHT DATA  v0.10.12',32,54);
   const rows=[
     ['TAS',(speed*3.6).toFixed(0)+' km/h'],
     ['AGL',(plane.position.y-terrainHeight(plane.position.x,plane.position.z)).toFixed(0)+' m'],
@@ -556,6 +556,7 @@ function drawStats(){
   ctx.fillText('FPS '+fps.toFixed(0)+' | MAX '+peakFrameMs.toFixed(1)+' ms',32,421);
   ctx.fillText('PHYS '+physicsMs.toFixed(2)+' | LAND '+terrainMs.toFixed(2)+' ms',32,453);
   ctx.fillText((worldLocked&&diagMode===0?'STATIC':diagModes[diagMode])+' | '+(xrHz||'?')+'Hz | '+(diagMode===5?(timingMode?'STEP':'TIME'):timingNames[timingMode])+(refreshNote.includes('FAIL')||refreshNote.includes('UNSUPPORTED')?' !':''),32,487);
+  if(traceHud){ctx.fillStyle='#101c23';ctx.fillRect(12,62,744,342);ctx.fillStyle='#e2f8ed';ctx.font='22px monospace';ctx.fillText('XR yellow | callback blue | CPU orange',25,86);plotTrace(ctx,25,100,718,270,6);ctx.fillText('Red: marker | green: HUD upload',25,396);}
   statsTexture.needsUpdate=true;
 }
 
@@ -626,7 +627,7 @@ function drawDiagnosticFrame(){
   finally{for(const [m,v,mat] of saved){m.visible=v;if(mat!==undefined)m.material=mat;}}
 }
 function getControls() {
-  let steerX = 0, steerY = 0, throttle = 0, rudderInput=0, controllers = 0, resetDown = false, modeDown=false,hzDown=false,timingDown=false,panelDown=false;
+  let steerX = 0, steerY = 0, throttle = 0, rudderInput=0, controllers = 0, resetDown = false, modeDown=false,hzDown=false,timingDown=false,panelDown=false,markDown=false,graphDown=false;
   const session = renderer.xr.getSession();
   if (session) {
     for (const src of session.inputSources) {
@@ -637,6 +638,8 @@ function getControls() {
       if (hand === 'right') { steerX = x; steerY = y; controllers++; }
       if (hand === 'left') { throttle = -y; rudderInput=x; controllers++; }
       if(src.gamepad.buttons[4]?.pressed)resetDown=true;
+      if(src.handedness==='right'&&src.gamepad.buttons[0]?.pressed)markDown=true;
+      if(src.handedness==='left'&&src.gamepad.buttons[0]?.pressed)graphDown=true;
       if(hand==='right'&&src.gamepad.buttons[3]?.pressed)timingDown=true;
       if(hand==='left'&&src.gamepad.buttons[3]?.pressed)panelDown=true;
       if(src.gamepad.buttons[5]?.pressed){if(hand==='right')modeDown=true;else if(hand==='left')hzDown=true;}
@@ -662,6 +665,8 @@ function getControls() {
   panelDown=panelDown||keys.has('KeyP');
   if(panelDown&&!panelWasDown){panelEnabled=!panelEnabled;statsPanel.visible=panelEnabled;}
   panelWasDown=panelDown;
+  markDown=markDown||keys.has('KeyJ');if(markDown&&!markHeld)traceMarker=true;markHeld=markDown;
+  graphDown=graphDown||keys.has('KeyG');if(graphDown&&!graphHeld)traceHud=!traceHud;graphHeld=graphDown;
   if (resetDown && !resetWasDown) reset();
   resetWasDown = resetDown;
   if(keys.has('KeyQ'))rudderInput=-1;
@@ -745,9 +750,49 @@ function physicsStep(dt,controls){
     lastStatus='Защита от земли';
   }else lastStatus='';
 }
+// Fixed-size frame recorder: no per-frame object allocation or GPU readback.
+const traceN=8192,traceStride=12,trace=new Float64Array(traceN*traceStride);
+let traceCount=0,traceStart=0,tracePrevWall=0,traceMarker=false,markHeld=false,traceHud=false,traceSteps=0,graphHeld=false;
+const traceQ=new THREE.Quaternion();let traceQValid=false;
+function traceReset(){traceCount=0;traceStart=0;tracePrevWall=0;traceMarker=false;markHeld=false;traceQValid=false;}
+function traceFrame(t,wall,dt,phys,land,hudCost,renderCost,steps,hudUpdated){
+ if(!renderer.xr.isPresenting)return;
+ if(!traceCount)traceStart=wall;
+ const i=(traceCount%traceN)*traceStride;
+ trace[i]=wall-traceStart;trace[i+1]=dt;trace[i+2]=tracePrevWall?wall-tracePrevWall:0;
+ trace[i+3]=phys;trace[i+4]=land;trace[i+5]=hudCost;trace[i+6]=renderCost;
+ trace[i+7]=traceQValid?2*Math.acos(Math.min(1,Math.abs(traceQ.dot(plane.quaternion))))*180/Math.PI:0;
+ trace[i+8]=steps;trace[i+9]=(hudUpdated?1:0)|(traceMarker?2:0)|(panelEnabled?4:0);
+ trace[i+10]=diagMode;trace[i+11]=xrHz||72;
+ traceQ.copy(plane.quaternion);traceQValid=true;tracePrevWall=wall;traceMarker=false;traceCount++;
+}
+function plotTrace(ctx,x,y,w,h,seconds){
+ const end=traceCount;if(!end)return;
+ const newest=trace[((end-1)%traceN)*traceStride],start=newest-seconds*1000;
+ let first=end-1;while(first>Math.max(0,end-traceN)&&trace[((first-1)%traceN)*traceStride]>=start)first--;
+ const hz=xrHz||72,period=1000/hz,top=period*3;
+ ctx.fillStyle='#09131c';ctx.fillRect(x,y,w,h);ctx.strokeStyle='#355361';
+ for(let k=1;k<=3;k++){const yy=y+h-h*k*period/top;ctx.beginPath();ctx.moveTo(x,yy);ctx.lineTo(x+w,yy);ctx.stroke();}
+ const colors=['#f3dc82','#78d6ff','#f29470'];
+ for(let k=0;k<3;k++){ctx.beginPath();ctx.strokeStyle=colors[k];ctx.lineWidth=2;for(let j=first;j<end;j++){const i=(j%traceN)*traceStride,xx=x+w*(trace[i]-start)/(seconds*1000),value=k===0?trace[i+1]:k===1?trace[i+2]:trace[i+3]+trace[i+4]+trace[i+5]+trace[i+6],yy=y+h-h*Math.min(top,value)/top;if(j===first)ctx.moveTo(xx,yy);else ctx.lineTo(xx,yy);}ctx.stroke();}
+ for(let j=first;j<end;j++){const i=(j%traceN)*traceStride,xx=x+w*(trace[i]-start)/(seconds*1000);if(trace[i+9]&2){ctx.strokeStyle='#ff5577';ctx.beginPath();ctx.moveTo(xx,y);ctx.lineTo(xx,y+h);ctx.stroke();}else if(trace[i+9]&1){ctx.fillStyle='#a0e0a0';ctx.fillRect(xx,y+h-5,2,5);}}
+}
+function exportTrace(){
+ const rows=[];for(let j=Math.max(0,traceCount-traceN);j<traceCount;j++){const i=(j%traceN)*traceStride;rows.push(Array.from(trace.subarray(i,i+traceStride),v=>+v.toFixed(4)));}
+ return {version:'0.10.12',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz'],rows};
+}
+function showTraceReport(){
+ const el=document.getElementById('traceReport'),cv=document.getElementById('traceGraph');if(!traceCount)return;
+ el.hidden=false;plotTrace(cv.getContext('2d'),0,0,cv.width,cv.height,10);
+ document.getElementById('traceInfo').textContent='Frames: '+Math.min(traceCount,traceN)+' · last 10 s graph · yellow XR, blue callback, orange CPU, red marker, green HUD';
+}
+document.getElementById('traceCopy').onclick=async()=>{try{await navigator.clipboard.writeText(JSON.stringify(exportTrace()));document.getElementById('traceInfo').textContent='Copied';}catch(e){document.getElementById('traceInfo').textContent=e.message;}};
+document.getElementById('traceDownload').onclick=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify(exportTrace())],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='quest-frame-trace.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+
 let lastTime=null,hudTimer=0;
 let physicsDt=1/180; // Two fixed physics substeps per nominal 90 Hz XR frame.
 renderer.setAnimationLoop((time)=>{
+  const traceWall=performance.now();let traceHudCost=0,traceHudUpdated=false,traceStepCount=0;
   const rawDt=lastTime===null?0:Math.max(0,(time-lastTime)/1000);
   let dt=Math.min(rawDt,0.10);
   // XR callback timestamps already share the presentation clock, but small timing
@@ -774,11 +819,11 @@ renderer.setAnimationLoop((time)=>{
   const startPhysics=performance.now();
   while(accumulator+1e-9>=physicsDt){
     previousPosition.copy(currentPosition);previousAttitude.copy(currentAttitude);
-    physicsStep(physicsDt,controls);
+    physicsStep(physicsDt,controls);traceStepCount++;
     currentPosition.copy(plane.position);currentAttitude.copy(plane.quaternion);
     accumulator=Math.max(0,accumulator-physicsDt);
   }
-  physicsMs=physicsMs*0.9+(performance.now()-startPhysics)*0.1;
+  const tracePhys=performance.now()-startPhysics;physicsMs=physicsMs*0.9+tracePhys*0.1;
   // Render an interpolated pose only; physics never integrates this pose.
   const blend=THREE.MathUtils.clamp(accumulator/physicsDt,0,1);
   plane.position.lerpVectors(previousPosition,currentPosition,blend);
@@ -804,17 +849,18 @@ renderer.setAnimationLoop((time)=>{
   hudTimer += dt;
   if (hudTimer > 0.25) {
     hudTimer = 0;
-    if(panelEnabled)drawStats();
+    const traceHudStart=performance.now();if(panelEnabled){drawStats();traceHudUpdated=true;}traceHudCost=performance.now()-traceHudStart;
     if(!renderer.xr.isPresenting){
     flightEl.textContent = `Скорость: ${(speed*3.6).toFixed(0)} км/ч · Газ: ${(power*100).toFixed(0)}% · AoA: ${(alpha*180/Math.PI).toFixed(1)}° · Slip: ${(beta*180/Math.PI).toFixed(1)}° · Высота над землёй: ${(plane.position.y-terrainHeight(plane.position.x,plane.position.z)).toFixed(0)} м`;
     inputEl.textContent = `Контроллеры: ${controls.controllers} · Правый: ${controls.steerX.toFixed(1)}, ${controls.steerY.toFixed(1)} · Левый: ${controls.throttle.toFixed(1)}`;
-    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.11: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
+    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.12: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
     }
   }
-  drawDiagnosticFrame();
+  const traceRenderStart=performance.now();drawDiagnosticFrame();
+  traceFrame(time,traceWall,rawDt*1000,tracePhys,terrainCost,traceHudCost,performance.now()-traceRenderStart,traceStepCount,traceHudUpdated);
 });
-renderer.xr.addEventListener('sessionstart', () => { if(staticWorld&&worldLocked)reset();resetRenderStats();syncRefresh(); const session=renderer.xr.getSession();session?.addEventListener('frameratechange',syncRefresh);refreshNote=''; lastTime = null; accumulator=0; previousPosition.copy(currentPosition); previousAttitude.copy(currentAttitude); hud.classList.add('hidden'); document.getElementById('reset').style.display='none'; toggleRefresh(); });
-renderer.xr.addEventListener('sessionend', () => { resetRenderStats();physicsDt=1/180; xrHz=0;refreshNote='';lastTime = null; accumulator=0; previousPosition.copy(currentPosition); previousAttitude.copy(currentAttitude); hud.classList.remove('hidden'); document.getElementById('reset').style.display=''; });
+renderer.xr.addEventListener('sessionstart', () => { if(staticWorld&&worldLocked)reset();traceReset();resetRenderStats();syncRefresh(); const session=renderer.xr.getSession();session?.addEventListener('frameratechange',syncRefresh);refreshNote=''; lastTime = null; accumulator=0; previousPosition.copy(currentPosition); previousAttitude.copy(currentAttitude); hud.classList.add('hidden'); document.getElementById('reset').style.display='none'; toggleRefresh(); });
+renderer.xr.addEventListener('sessionend', () => { showTraceReport();resetRenderStats();physicsDt=1/180; xrHz=0;refreshNote='';lastTime = null; accumulator=0; previousPosition.copy(currentPosition); previousAttitude.copy(currentAttitude); hud.classList.remove('hidden'); document.getElementById('reset').style.display=''; });
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
