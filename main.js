@@ -25,6 +25,36 @@ scene.add(new THREE.HemisphereLight(0xd8edff, 0x637849, 2.1));
 const sun = new THREE.DirectionalLight(0xfff2d4, 2.0);
 sun.position.set(-200, 400, -250);
 scene.add(sun);
+scene.add(sun.target);
+renderer.shadowMap.enabled=true;
+renderer.shadowMap.type=THREE.PCFShadowMap;
+let cabinShadows=new URLSearchParams(location.search).get('shadows')!=='off',shadowHeld=false;
+const sunOffset=new THREE.Vector3(-200,400,-250);
+sun.castShadow=true;
+sun.shadow.mapSize.set(1024,1024);
+sun.shadow.camera.left=-6;sun.shadow.camera.right=6;sun.shadow.camera.top=6;sun.shadow.camera.bottom=-6;
+sun.shadow.camera.near=1;sun.shadow.camera.far=40;
+sun.shadow.bias=-0.00015;sun.shadow.normalBias=0.015;
+sun.shadow.radius=2;
+sun.shadow.camera.updateProjectionMatrix();
+function updateCabinSun(){
+ sun.target.position.copy(plane.position);
+ sun.position.copy(plane.position).addScaledVector(sunOffset,20/sunOffset.length());
+ sun.target.updateMatrixWorld();sun.updateMatrixWorld();
+ sun.shadow.autoUpdate=cabinShadows&&diagMode<4;
+ sun.shadow.needsUpdate=cabinShadows&&diagMode<4;
+}
+function setCabinShadows(on){
+ cabinShadows=on;
+ importedCockpit.traverse(m=>{if(m.isMesh)m.receiveShadow=on&&m.userData.cabinOpaque===true;});
+ cockpit.traverse(m=>{if(m.isMesh)m.receiveShadow=on;});
+}
+function markShadowMeshes(root){
+ root.traverse(m=>{if(!m.isMesh)return;const mats=Array.isArray(m.material)?m.material:[m.material];
+ const opaque=mats.every(mat=>!mat.transparent&&!(mat.transmission>0));
+ m.userData.cabinOpaque=opaque;m.castShadow=opaque;m.receiveShadow=opaque&&cabinShadows;
+ });
+}
 
 // Continuous procedural terrain, sampled consistently for geometry and clearance.
 function hash(x,z) { const n=Math.sin(x*127.1+z*311.7)*43758.5453; return n-Math.floor(n); }
@@ -473,7 +503,7 @@ function checkStaticWorld(){
   const meshes=geoEnabled?[...near,...far].map(t=>t.mesh):[...chunks.values()];
   importedCockpit.traverse(m=>{if(m.isMesh)meshes.push(m);});
   const flags=meshes.map(m=>m.frustumCulled);for(const m of meshes)m.frustumCulled=false;
-  try{drawStats();renderer.compile(scene,camera);renderer.render(scene,camera);graphGroup.visible=true;glyphMesh.visible=false;renderer.render(scene,camera);graphGroup.visible=false;glyphMesh.visible=true;}finally{meshes.forEach((m,i)=>m.frustumCulled=flags[i]);}
+  try{drawStats();updateCabinSun();const requestedShadows=cabinShadows;setCabinShadows(true);updateCabinSun();renderer.compile(scene,camera);renderer.render(scene,camera);setCabinShadows(false);updateCabinSun();renderer.compile(scene,camera);renderer.render(scene,camera);setCabinShadows(requestedShadows);updateCabinSun();graphGroup.visible=true;glyphMesh.visible=false;renderer.render(scene,camera);graphGroup.visible=false;glyphMesh.visible=true;}finally{meshes.forEach((m,i)=>m.frustumCulled=flags[i]);}
   initialWorldReady=true;worldLocked=staticWorld;warmupQueue=null;
   if(staticWorld&&landWorker){landWorker.terminate();landWorker=null;}
   reset();lastTime=null;
@@ -545,7 +575,7 @@ new GLTFLoader().load('./assets/models/Cockpit_01.glb', gltf => {
   importedCockpit.add(gltf.scene);
   // Exterior uses exactly the same authored coordinate system and transform.
   new GLTFLoader().load('./assets/models/Exterior_01.glb', exterior => {
-    importedCockpit.add(exterior.scene);
+    importedCockpit.add(exterior.scene);markShadowMeshes(exterior.scene);
     modelStatus = 'Кабина и экстерьер GLB загружены';modelsSettled=true;
   }, undefined, error => {
     console.error('Exterior load failed', error);
@@ -560,6 +590,7 @@ new GLTFLoader().load('./assets/models/Cockpit_01.glb', gltf => {
     mirror.add(original.clone(true));
     gltf.scene.add(mirror);
   }
+  markShadowMeshes(gltf.scene);
   plane.add(importedCockpit);
   cockpit.visible = false;
   modelStatus = 'Кабина GLB загружена';
@@ -653,7 +684,7 @@ function drawStats(){
   for(let k=0;k<4;k++){const g=graphLines[k].geometry,attr=g.attributes.position;let n=0,px=0,py=0;for(let j=first;j<end;j++){const i=(j%traceN)*traceStride,x=-.135+.27*(trace[i]-begin)/6000;const v=k===0?trace[i+1]:k===1?trace[i+2]:trace[i+3]+trace[i+4]+trace[i+5]+trace[i+6],y=-.065+.13*Math.min(1,v/(3*period));if(k===3){if(trace[i+9]&2){attr.array.set([x,-.065,.001,x,.065,.001],n*3);n+=2;}}else if(j>first){attr.array.set([px,py,.001,x,y,.001],n*3);n+=2;}px=x;py=y;}g.setDrawRange(0,n);attr.needsUpdate=true;}
   lastPanelKey='';return true;
  }
- const lines=['SPD '+Math.round(speed*3.6)+' AGL '+Math.round(plane.position.y-terrainHeight(plane.position.x,plane.position.z)),'FPS '+Math.round(fps)+' DC '+drawCalls,'TRI '+Math.round(drawTriangles/1000)+'K '+(xrHz||'?')+'HZ',(diagMode===0?(staticWorld?'STATIC':'DYNAMIC'):diagModes[diagMode])+' '+(stressMode===1?' U64':stressMode===2?' U256':' '+(timingMode?'SYNC':'RAW'))];
+ const lines=['SPD '+Math.round(speed*3.6)+' AGL '+Math.round(plane.position.y-terrainHeight(plane.position.x,plane.position.z)),'FPS '+Math.round(fps)+' DC '+drawCalls,'TRI '+Math.round(drawTriangles/1000)+'K '+(xrHz||'?')+'HZ '+(cabinShadows?'SH':'--'),(diagMode===0?(staticWorld?'STATIC':'DYNAMIC'):diagModes[diagMode])+' '+(stressMode===1?' U64':stressMode===2?' U256':' '+(timingMode?'SYNC':'RAW'))];
  const key=lines.map(l=>l.padEnd(glyphCols).slice(0,glyphCols)).join('');
  if(key===lastPanelKey)return false;lastPanelKey=key;
  for(let i=0;i<glyphCount;i++){const n=Math.max(0,glyphs.indexOf(key[i])),u=(n%16)/16,v=1-Math.floor(n/16)/4;glyphUV.set([u,v-.25,u+1/16,v-.25,u+1/16,v,u,v],i*8);}
@@ -727,7 +758,7 @@ function drawDiagnosticFrame(){
   finally{for(const [m,v,mat] of saved){m.visible=v;if(mat!==undefined)m.material=mat;}}
 }
 function getControls() {
-  let steerX = 0, steerY = 0, throttle = 0, rudderInput=0, controllers = 0, resetDown = false, modeDown=false,hzDown=false,timingDown=false,panelDown=false,markDown=false,graphDown=false,stressDown=false;
+  let steerX = 0, steerY = 0, throttle = 0, rudderInput=0, controllers = 0, resetDown = false, modeDown=false,hzDown=false,timingDown=false,panelDown=false,markDown=false,graphDown=false,stressDown=false,shadowDown=false;
   const session = renderer.xr.getSession();
   if (session) {
     for (const src of session.inputSources) {
@@ -742,6 +773,7 @@ function getControls() {
       if(src.handedness==='left'&&src.gamepad.buttons[0]?.pressed)graphDown=true;
       if(hand==='right'&&src.gamepad.buttons[3]?.pressed)timingDown=true;
       if(hand==='right'&&src.gamepad.buttons[1]?.pressed)stressDown=true;
+      if(hand==='left'&&src.gamepad.buttons[1]?.pressed)shadowDown=true;
       if(hand==='left'&&src.gamepad.buttons[3]?.pressed)panelDown=true;
       if(src.gamepad.buttons[5]?.pressed){if(hand==='right')modeDown=true;else if(hand==='left')hzDown=true;}
     }
@@ -766,6 +798,7 @@ function getControls() {
   panelDown=panelDown||keys.has('KeyP');
   if(panelDown&&!panelWasDown){panelEnabled=!panelEnabled;statsPanel.visible=panelEnabled;}
   panelWasDown=panelDown;
+  shadowDown=shadowDown||keys.has('KeyL');if(shadowDown&&!shadowHeld)setCabinShadows(!cabinShadows);shadowHeld=shadowDown;
   stressDown=stressDown||keys.has('KeyU');if(stressDown&&!stressHeld){stressMode=(stressMode+1)%3;stressRow=0;}stressHeld=stressDown;
   markDown=markDown||keys.has('KeyJ');if(markDown&&!markHeld)traceMarker=true;markHeld=markDown;
   graphDown=graphDown||keys.has('KeyG');if(graphDown&&!graphHeld)traceHud=!traceHud;graphHeld=graphDown;
@@ -853,7 +886,7 @@ function physicsStep(dt,controls){
   }else lastStatus='';
 }
 // Fixed-size frame recorder: no per-frame object allocation or GPU readback.
-const traceN=8192,traceStride=17,trace=new Float64Array(traceN*traceStride);
+const traceN=8192,traceStride=18,trace=new Float64Array(traceN*traceStride);
 let traceCount=0,traceStart=0,tracePrevWall=0,traceMarker=false,markHeld=false,traceHud=false,traceSteps=0,graphHeld=false;
 const traceQ=new THREE.Quaternion();let traceQValid=false;
 function traceReset(){traceCount=0;traceStart=0;tracePrevWall=0;traceMarker=false;markHeld=false;traceQValid=false;}
@@ -865,7 +898,7 @@ function traceFrame(t,wall,dt,phys,land,hudCost,renderCost,steps,hudUpdated){
  trace[i+3]=phys;trace[i+4]=land;trace[i+5]=hudCost;trace[i+6]=renderCost;
  trace[i+7]=traceQValid?2*Math.acos(Math.min(1,Math.abs(traceQ.dot(plane.quaternion))))*180/Math.PI:0;
  trace[i+8]=steps;trace[i+9]=(hudUpdated?1:0)|(traceMarker?2:0)|(panelEnabled?4:0);
- trace[i+10]=diagMode;trace[i+11]=xrHz||72;trace[i+12]=photoBytesFrame;trace[i+13]=photoAllocFrame;trace[i+14]=photoMipFrame;trace[i+15]=stressBytesFrame;trace[i+16]=stressMode;
+ trace[i+10]=diagMode;trace[i+11]=xrHz||72;trace[i+12]=photoBytesFrame;trace[i+13]=photoAllocFrame;trace[i+14]=photoMipFrame;trace[i+15]=stressBytesFrame;trace[i+16]=stressMode;trace[i+17]=cabinShadows&&diagMode<4?1:0;
  traceQ.copy(plane.quaternion);traceQValid=true;tracePrevWall=wall;traceMarker=false;traceCount++;
 }
 function plotTrace(ctx,x,y,w,h,seconds){
@@ -881,7 +914,7 @@ function plotTrace(ctx,x,y,w,h,seconds){
 }
 function exportTrace(){
  const rows=[];for(let j=Math.max(0,traceCount-traceN);j<traceCount;j++){const i=(j%traceN)*traceStride;rows.push(Array.from(trace.subarray(i,i+traceStride),v=>+v.toFixed(4)));}
- return {version:'0.10.17',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode'],rows};
+ return {version:'0.10.18',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows'],rows};
 }
 function showTraceReport(){
  const el=document.getElementById('traceReport'),cv=document.getElementById('traceGraph');if(!traceCount)return;
@@ -957,11 +990,12 @@ renderer.setAnimationLoop((time)=>{
     if(!renderer.xr.isPresenting){
     flightEl.textContent = `Скорость: ${(speed*3.6).toFixed(0)} км/ч · Газ: ${(power*100).toFixed(0)}% · AoA: ${(alpha*180/Math.PI).toFixed(1)}° · Slip: ${(beta*180/Math.PI).toFixed(1)}° · Высота над землёй: ${(plane.position.y-terrainHeight(plane.position.x,plane.position.z)).toFixed(0)} м`;
     inputEl.textContent = `Контроллеры: ${controls.controllers} · Правый: ${controls.steerX.toFixed(1)}, ${controls.steerY.toFixed(1)} · Левый: ${controls.throttle.toFixed(1)}`;
-    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.17: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
+    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.18: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
     }
   }
   if(photoBytesFrame||photoAllocFrame)photoLampUntil=performance.now()+250;
   uploadLampMat.color.setHex((photoJob||performance.now()<photoLampUntil)?0xff3030:0x36df69);
+  updateCabinSun();
   const traceRenderStart=performance.now();drawDiagnosticFrame();
   traceFrame(time,traceWall,rawDt*1000,tracePhys,terrainCost,traceHudCost,performance.now()-traceRenderStart,traceStepCount,traceHudUpdated);
 });
