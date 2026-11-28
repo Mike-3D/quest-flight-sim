@@ -92,3 +92,5 @@ v0.1: minimal world, cockpit, flight motion, thumbstick inputs, desktop controls
 - v0.10.9: static world default; `?world=dynamic` restores streaming. Static preload pins near/far regions to spawn, waits for terminal tile/HD jobs and worker queues, warms texture and geometry GPU resources before exposing Enter VR, terminates worker, disables all terrain updates after lock. Resets aircraft on XR entry. Network failures are counted, static world may contain placeholders. Far DEM fallback outside near coverage. No changes to flight coefficients or LOD quality.
 
 - v0.10.10: static world only for performance test; request 72 Hz automatically on XR session start, Y/H retries if needed; MSAA enabled, XR scale unchanged; temporary seven-piece unlit cockpit, no cockpit/exterior GLB loads. Flight physics and terrain quality unchanged. Actual refresh rate is reported by the XR session.
+
+- v0.10.11: prominent VR draw calls and triangle count, cumulative average and peak draw calls reset on diagnostic mode changes and XR session transitions. Existing renderer.info counters include both eyes in stereo; no extra render passes. Stable configuration unchanged.

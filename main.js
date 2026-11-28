@@ -534,7 +534,7 @@ function drawStats(){
   const ctx=statsCtx;
   ctx.fillStyle='#101c23';ctx.fillRect(0,0,768,512);
   ctx.strokeStyle='#477d83';ctx.lineWidth=5;ctx.strokeRect(5,5,758,502);
-  ctx.fillStyle='#8ddbd1';ctx.font='bold 35px monospace';ctx.fillText('FLIGHT DATA  v0.10.10',32,54);
+  ctx.fillStyle='#8ddbd1';ctx.font='bold 35px monospace';ctx.fillText('FLIGHT DATA  v0.10.11',32,54);
   const rows=[
     ['TAS',(speed*3.6).toFixed(0)+' km/h'],
     ['AGL',(plane.position.y-terrainHeight(plane.position.x,plane.position.z)).toFixed(0)+' m'],
@@ -543,15 +543,19 @@ function drawStats(){
     ['AoA',(alpha*180/Math.PI).toFixed(1)+' deg'],
     ['SLIP',(beta*180/Math.PI).toFixed(1)+' deg / '+loadFactor.toFixed(2)+' G']
   ];
-  ctx.font='35px monospace';
+  ctx.font='29px monospace';
   rows.forEach(([label,value],i)=>{
-    const y=105+i*48;ctx.fillStyle='#8da8ac';ctx.textAlign='left';ctx.fillText(label,32,y);
+    const y=90+i*35;ctx.fillStyle='#8da8ac';ctx.textAlign='left';ctx.fillText(label,32,y);
     ctx.fillStyle='#e2f8ed';ctx.textAlign='right';ctx.fillText(value,736,y);
   });
-  ctx.textAlign='left';ctx.font='25px monospace';ctx.fillStyle=lastStatus?'#ffba64':'#8ddbd1';
-  ctx.fillText('FPS '+fps.toFixed(0)+' | MAX '+peakFrameMs.toFixed(1)+' ms',32,420);
+  ctx.textAlign='left';ctx.font='bold 38px monospace';ctx.fillStyle='#e2f8ed';
+  ctx.fillText('DRAW CALLS: '+drawCalls,32,322);
+  ctx.font='25px monospace';ctx.fillStyle='#8ddbd1';
+  ctx.fillText('AVG '+drawAverage.toFixed(0)+' | PEAK '+drawPeak+' | '+(renderer.xr.isPresenting?'STEREO':'MONO'),32,356);
+  ctx.fillText('TRIANGLES '+drawTriangles.toLocaleString('en-US'),32,388);
+  ctx.fillText('FPS '+fps.toFixed(0)+' | MAX '+peakFrameMs.toFixed(1)+' ms',32,421);
   ctx.fillText('PHYS '+physicsMs.toFixed(2)+' | LAND '+terrainMs.toFixed(2)+' ms',32,453);
-  ctx.fillText((worldLocked&&diagMode===0?'STATIC':diagModes[diagMode])+' | '+(xrHz||'?')+'Hz | '+(diagMode===5?(timingMode?'STEP':'TIME'):timingNames[timingMode])+' | '+drawCalls+' DC'+(refreshNote.includes('FAIL')||refreshNote.includes('UNSUPPORTED')?' !':''),32,487);
+  ctx.fillText((worldLocked&&diagMode===0?'STATIC':diagModes[diagMode])+' | '+(xrHz||'?')+'Hz | '+(diagMode===5?(timingMode?'STEP':'TIME'):timingNames[timingMode])+(refreshNote.includes('FAIL')||refreshNote.includes('UNSUPPORTED')?' !':''),32,487);
   statsTexture.needsUpdate=true;
 }
 
@@ -568,6 +572,12 @@ const testOrigin=new THREE.Vector3(),testAttitude=new THREE.Quaternion(),testYaw
 let testStart=null,testAngle=0,testPreviousTime=null;
 let diagMode=0,modeWasDown=false,hzWasDown=false,refreshBusy=false,refreshNote='';
 let xrHz=0, drawCalls=0, drawTriangles=0;
+let drawAverage=0,drawPeak=0,drawSamples=0,drawSum=0;
+function captureRenderStats(){
+ drawCalls=renderer.info.render.calls;drawTriangles=renderer.info.render.triangles;
+ drawSamples++;drawSum+=drawCalls;drawAverage=drawSum/drawSamples;drawPeak=Math.max(drawPeak,drawCalls);
+}
+function resetRenderStats(){drawAverage=drawPeak=drawSamples=drawSum=0;}
 let timingMode=0,timingWasDown=false,clockError=0;
 let panelEnabled=true,panelWasDown=false;
 const timingNames=['RAW','SYNC'];
@@ -597,7 +607,7 @@ async function toggleRefresh(){
   catch{refreshNote='72 HZ REQUEST FAILED';}finally{refreshBusy=false;}
 }
 function drawDiagnosticFrame(){
-  if(diagMode===0){testHorizon.visible=false;renderer.render(scene,camera);drawCalls=renderer.info.render.calls;drawTriangles=renderer.info.render.triangles;return;}
+  if(diagMode===0){testHorizon.visible=false;renderer.render(scene,camera);captureRenderStats();return;}
   const saved=[];
   function apply(mesh,far){
     if(diagMode>=4||(diagMode===2&&far)){saved.push([mesh,mesh.visible,mesh.material]);mesh.visible=false;}
@@ -612,7 +622,7 @@ function drawDiagnosticFrame(){
     }
   }
   testHorizon.visible=diagMode>=4;
-  try{renderer.render(scene,camera);drawCalls=renderer.info.render.calls;drawTriangles=renderer.info.render.triangles;}
+  try{renderer.render(scene,camera);captureRenderStats();}
   finally{for(const [m,v,mat] of saved){m.visible=v;if(mat!==undefined)m.material=mat;}}
 }
 function getControls() {
@@ -640,7 +650,7 @@ function getControls() {
   if (keys.has('ShiftLeft') && keys.has('KeyS')) throttle = -1;
   modeDown=modeDown||keys.has('KeyM');hzDown=hzDown||keys.has('KeyH');
   if(modeDown&&!modeWasDown){
-    diagMode=(diagMode+1)%diagModes.length;
+    diagMode=(diagMode+1)%diagModes.length;resetRenderStats();
     if(diagMode>=4){testOrigin.copy(currentPosition);testAttitude.copy(currentAttitude);testHorizon.position.copy(testOrigin);testHorizon.position.y-=120;testStart=null;testAngle=0;testPreviousTime=null;}
     accumulator=0;previousPosition.copy(currentPosition);previousAttitude.copy(currentAttitude);
   }
@@ -798,13 +808,13 @@ renderer.setAnimationLoop((time)=>{
     if(!renderer.xr.isPresenting){
     flightEl.textContent = `Скорость: ${(speed*3.6).toFixed(0)} км/ч · Газ: ${(power*100).toFixed(0)}% · AoA: ${(alpha*180/Math.PI).toFixed(1)}° · Slip: ${(beta*180/Math.PI).toFixed(1)}° · Высота над землёй: ${(plane.position.y-terrainHeight(plane.position.x,plane.position.z)).toFixed(0)} м`;
     inputEl.textContent = `Контроллеры: ${controls.controllers} · Правый: ${controls.steerX.toFixed(1)}, ${controls.steerY.toFixed(1)} · Левый: ${controls.throttle.toFixed(1)}`;
-    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.10: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
+    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.11: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
     }
   }
   drawDiagnosticFrame();
 });
-renderer.xr.addEventListener('sessionstart', () => { if(staticWorld&&worldLocked)reset();syncRefresh(); const session=renderer.xr.getSession();session?.addEventListener('frameratechange',syncRefresh);refreshNote=''; lastTime = null; accumulator=0; previousPosition.copy(currentPosition); previousAttitude.copy(currentAttitude); hud.classList.add('hidden'); document.getElementById('reset').style.display='none'; toggleRefresh(); });
-renderer.xr.addEventListener('sessionend', () => { physicsDt=1/180; xrHz=0;refreshNote='';lastTime = null; accumulator=0; previousPosition.copy(currentPosition); previousAttitude.copy(currentAttitude); hud.classList.remove('hidden'); document.getElementById('reset').style.display=''; });
+renderer.xr.addEventListener('sessionstart', () => { if(staticWorld&&worldLocked)reset();resetRenderStats();syncRefresh(); const session=renderer.xr.getSession();session?.addEventListener('frameratechange',syncRefresh);refreshNote=''; lastTime = null; accumulator=0; previousPosition.copy(currentPosition); previousAttitude.copy(currentAttitude); hud.classList.add('hidden'); document.getElementById('reset').style.display='none'; toggleRefresh(); });
+renderer.xr.addEventListener('sessionend', () => { resetRenderStats();physicsDt=1/180; xrHz=0;refreshNote='';lastTime = null; accumulator=0; previousPosition.copy(currentPosition); previousAttitude.copy(currentAttitude); hud.classList.remove('hidden'); document.getElementById('reset').style.display=''; });
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
