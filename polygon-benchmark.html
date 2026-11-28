@@ -1,0 +1,117 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VR Polygon Benchmark v1</title>
+<style>body{background:#182633;color:white;font:16px system-ui;max-width:680px;margin:20px auto;padding:12px}select,button,input{font:inherit;padding:10px;margin:5px}pre{white-space:pre-wrap;background:#101a23;padding:12px}canvas{width:100%;height:160px}</style>
+<h1>VR Polygon Benchmark v1</h1><p>Одинаковая статичная геометрия, без текстур, света и физики. Сядьте перед тестом. 72 Hz, MSAA, scale 1. После 5 секунд прогрева — 20 секунд измерения. Автоматическое завершение.</p>
+<label>Renderer <select id="engine"><option value="three">Three.js r181.2</option><option value="babylon">Babylon.js 8.0.0 — stereo</option><option value="raw">WebGL2 — Multiview + MSAA</option><option value="stereo">WebGL2 — stereo control</option></select></label><br>
+<label>Triangles <select id="tris"><option>50000</option><option>100000</option><option>250000</option><option selected>500000</option><option>1000000</option><option>2000000</option></select></label>
+<label>Batches <select id="batches"><option>1</option><option selected>10</option><option>50</option><option>100</option></select></label><br>
+<label><input type="checkbox" id="motion" checked>Slow world turn (10°/s)</label><button id="prepare">Prepare</button><button id="go" disabled>Enter VR</button><pre id="out">Select renderer, then Prepare.</pre><canvas id="canvas" width="640" height="320"></canvas><h2>Results</h2><button id="clear">Clear results</button><button id="copy">Copy results</button><pre id="history"></pre>
+<script type="module">
+const el=id=>document.getElementById(id),out=el('out'),go=el('go'),prep=el('prepare');
+let history=[];try{history=JSON.parse(localStorage.getItem('polygon-benchmark-v1')||'[]');}catch{}
+function show(){el('history').textContent=history.map(x=>JSON.stringify(x,null,2)).join('\n\n')||'No results';}
+function save(){try{localStorage.setItem('polygon-benchmark-v1',JSON.stringify(history));}catch{}show();}
+el('clear').onclick=()=>{history=[];save();};el('copy').onclick=async()=>{try{await navigator.clipboard.writeText(JSON.stringify(history,null,2));}catch(e){out.textContent=e.message;}};show();
+let config,backend,session,canvas=el('canvas'),running=false,stop=false,rateNote='',last=0,start=0,times=[],cpu=[],frameCount=0,missing=0,angle=0,actualHz=0,info={},failure='';
+const rad=Math.PI/18;
+function geometry(n,batches){
+ // Independent, deterministic tessellated wall patches across a 360 degree ring.
+ // Every triangle is unique, nondegenerate, with no deliberately hidden duplicates.
+ const result=[];let remaining=n;
+ for(let b=0;b<batches;b++){
+  const count=Math.floor(remaining/(batches-b));remaining-=count;
+  const p=new Float32Array(count*9),c=new Float32Array(count*9);
+  const cols=Math.ceil(Math.sqrt(count/2)),rows=Math.ceil(count/(2*cols));
+  for(let i=0;i<count;i++){
+   const cell=i>>1,u=cell%cols,v=Math.floor(cell/cols);
+   const corners=i%2?[[1,0],[1,1],[0,1]]:[[0,0],[1,0],[0,1]];
+   for(let k=0;k<3;k++){
+    const x=(u+corners[k][0])/cols,y=(v+corners[k][1])/rows;
+    const a=(b+x)/batches*Math.PI*2, h=-2+y*5, r=12+.35*Math.sin(a*11)*Math.cos(h*2);
+    const j=i*9+k*3;p[j]=r*Math.sin(a);p[j+1]=h;p[j+2]=-r*Math.cos(a);
+    c[j]=.22+.18*Math.sin(a*3)**2;c[j+1]=.45+.22*y;c[j+2]=.25+.3*Math.cos(a*4)**2;
+   }
+  }
+  result.push({p,c,count});
+ }
+ return result;
+}
+async function request72(s){actualHz=s.frameRate||0;try{if(Math.abs(actualHz-72)<.1){rateNote='72 already active';return;}const hz=Array.from(s.supportedFrameRates||[]).find(v=>Math.abs(v-72)<.1);if(hz===undefined||!s.updateTargetFrameRate){rateNote='72 unsupported';return;}await s.updateTargetFrameRate(hz);rateNote='72 requested';}catch(e){rateNote='72 request failed: '+e.message;}}
+function begin(s){session=s;running=true;stop=false;last=start=frameCount=missing=angle=0;times=[];cpu=[];failure='';rateNote='pending';actualHz=s.frameRate||0;s.addEventListener('end',finish,{once:true});request72(s);}
+function tick(t,draw){
+ if(!running||stop)return;
+ try{
+ if(!start)start=t;
+ const elapsed=t-start;
+ angle=config.motion?elapsed*.001*rad:0;
+ if(elapsed>=5000&&elapsed<25000){
+  if(last&&last-start>=5000)times.push(t-last);
+  const a=performance.now();if(draw(angle)===false)missing++;cpu.push(performance.now()-a);frameCount++;
+ }else draw(angle);
+ last=t;
+ if(elapsed>=25000){stop=true;session.end().catch(e=>{failure=e.message;finish();});}
+ }catch(e){failure=e.message;stop=true;session?.end().catch(finish);}
+}
+function finish(){
+ if(!running)return;running=false;actualHz=session?.frameRate||actualHz;
+ const sorted=times.slice().sort((a,b)=>a-b),mean=times.reduce((a,b)=>a+b,0)/(times.length||1),p=1000/(actualHz||72);
+ const result={...config,...info,actualHz,rateNote,frames:frameCount,seconds:+(times.reduce((a,b)=>a+b,0)/1000).toFixed(2),fps:mean?+(1000/mean).toFixed(2):0,p95ms:sorted.length?+sorted[Math.floor((sorted.length-1)*.95)].toFixed(2):null,maxMs:sorted.length?+sorted[sorted.length-1].toFixed(2):null,longIntervals:times.filter(x=>x>p*1.5).length,meanCpuSubmitMs:+(cpu.reduce((a,b)=>a+b,0)/(cpu.length||1)).toFixed(3),missingPoses:missing,complete:!failure&&last-start>=24900,error:failure||null};
+ history.push(result);save();out.textContent=JSON.stringify(result,null,2);session=null;prep.disabled=false;go.disabled=false;
+}
+async function three(data){
+ const T=await import('https://cdn.jsdelivr.net/npm/three@0.181.2/build/three.module.js');
+ const r=new T.WebGLRenderer({canvas,antialias:true,alpha:false});r.setSize(640,320,false);r.xr.enabled=true;r.xr.setReferenceSpaceType('local');r.xr.setFramebufferScaleFactor(1);
+ const scene=new T.Scene(),world=new T.Group(),cam=new T.PerspectiveCamera(75,2,.05,60);scene.background=new T.Color(0x9cbad2);scene.add(world,cam);
+ const mat=new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,toneMapped:false});
+ for(const d of data){const g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(d.p,3));g.setAttribute('color',new T.BufferAttribute(d.c,3));const m=new T.Mesh(g,mat);m.frustumCulled=false;world.add(m);}
+ r.compile(scene,cam);r.render(scene,cam);
+ return {dispose(){r.setAnimationLoop(null);r.dispose();},async enter(){const s=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['layers']});try{await r.xr.setSession(s);info={path:'stereo',drawsPerFrame:config.batches*2,msaaRequested:true};begin(s);r.setAnimationLoop(t=>tick(t,a=>{world.rotation.y=a;r.render(scene,cam);info.drawsPerFrame=r.info.render.calls;}));s.addEventListener('end',()=>r.setAnimationLoop(null),{once:true});}catch(e){await s.end();throw e;}}};
+}
+async function babylon(data){
+ await new Promise((resolve,reject)=>{if(window.BABYLON){resolve();return;}const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/babylonjs@8.0.0/babylon.js';s.onload=resolve;s.onerror=()=>reject(Error('Babylon CDN failed'));document.head.appendChild(s);});
+ const B=window.BABYLON,e=new B.Engine(canvas,true,{alpha:false,stencil:false}),scene=new B.Scene(e);scene.useRightHandedSystem=true;scene.clearColor=new B.Color4(.61,.73,.82,1);
+ const cam=new B.FreeCamera('camera',B.Vector3.Zero(),scene);cam.minZ=.05;cam.maxZ=60;cam.setTarget(new B.Vector3(0,0,-1));scene.activeCamera=cam;
+ const world=new B.TransformNode('world',scene),mat=new B.StandardMaterial('unlit',scene);mat.disableLighting=true;mat.emissiveColor=B.Color3.White();mat.backFaceCulling=false;mat.specularColor=B.Color3.Black();
+ for(const d of data){const m=new B.Mesh('patch',scene);const colors=new Float32Array(d.count*12),idx=new Uint32Array(d.count*3);for(let i=0;i<idx.length;i++){idx[i]=i;colors[i*4]=d.c[i*3];colors[i*4+1]=d.c[i*3+1];colors[i*4+2]=d.c[i*3+2];colors[i*4+3]=1;}m.setVerticesData(B.VertexBuffer.PositionKind,d.p);m.setVerticesData(B.VertexBuffer.ColorKind,colors);m.setIndices(idx);m.material=mat;m.parent=world;m.alwaysSelectAsActiveMesh=true;}
+ const xr=await B.WebXRExperienceHelper.CreateAsync(scene);scene.render();
+ return {dispose(){e.stopRenderLoop();e.dispose();},async enter(){await xr.enterXRAsync('immersive-vr','local',undefined,{optionalFeatures:[]});const s=xr.sessionManager.session;info={path:'stereo',drawsPerFrame:config.batches*2,msaaRequested:true};begin(s);const obs=scene.onBeforeRenderObservable.add(()=>{const t=xr.sessionManager.currentTimestamp;if(running&&Number.isFinite(t))tick(t,a=>{world.rotation.y=a;});});e.runRenderLoop(()=>{if(running)scene.render();});s.addEventListener('end',()=>{scene.onBeforeRenderObservable.remove(obs);e.stopRenderLoop();},{once:true});}};
+}
+const vp=new Float32Array(32),mv=new Float32Array(16),rot=new Float32Array(16);
+function mul(out,a,b,off=0){for(let j=0;j<4;j++)for(let i=0;i<4;i++)out[off+j*4+i]=a[i]*b[j*4]+a[4+i]*b[j*4+1]+a[8+i]*b[j*4+2]+a[12+i]*b[j*4+3];}
+async function raw(data,multi){
+ const gl=canvas.getContext('webgl2',{xrCompatible:true,antialias:true,alpha:false});if(!gl)throw Error('WebGL2 unavailable');await gl.makeXRCompatible();
+ const ext=multi?gl.getExtension('OCULUS_multiview'):null;
+ if(multi&&(!ext||!ext.framebufferTextureMultisampleMultiviewOVR))throw Error('OCULUS_multiview MSAA unavailable; use stereo control, no silent fallback.');
+ function shader(type,src){const sh=gl.createShader(type);gl.shaderSource(sh,src);gl.compileShader(sh);if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(sh));return sh;}
+ const prog=gl.createProgram();
+ gl.attachShader(prog,shader(gl.VERTEX_SHADER,'#version 300 es\n'+(multi?'#extension GL_OVR_multiview2 : require\nlayout(num_views=2) in;\n':'')+'layout(location=0) in vec3 p;layout(location=1) in vec3 c;uniform mat4 vp['+(multi?2:1)+'];out vec3 color;void main(){gl_Position=vp['+(multi?'int(gl_ViewID_OVR)':'0')+']*vec4(p,1.);color=c;}'));
+ gl.attachShader(prog,shader(gl.FRAGMENT_SHADER,'#version 300 es\nprecision mediump float;in vec3 color;out vec4 frag;void main(){frag=vec4(color,1.);}'));gl.linkProgram(prog);if(!gl.getProgramParameter(prog,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(prog));
+ const loc=gl.getUniformLocation(prog,'vp[0]'),meshes=[];
+ for(const d of data){const vao=gl.createVertexArray();gl.bindVertexArray(vao);for(const [i,arr] of [[0,d.p],[1,d.c]]){const buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,arr,gl.STATIC_DRAW);gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,3,gl.FLOAT,false,0,0);}meshes.push({vao,n:d.count*3});}
+ gl.bindVertexArray(null);gl.enable(gl.DEPTH_TEST);gl.disable(gl.CULL_FACE);gl.clearColor(.61,.73,.82,1);
+ function draw(){for(const m of meshes){gl.bindVertexArray(m.vao);gl.drawArrays(gl.TRIANGLES,0,m.n);}}
+ return {dispose(){gl.getExtension('WEBGL_lose_context')?.loseContext();},async enter(){
+ const s=await navigator.xr.requestSession('immersive-vr',multi?{requiredFeatures:['layers']}:{optionalFeatures:[]});
+ try{
+ let binding,layer,fb;
+ if(multi){binding=new XRWebGLBinding(s,gl);layer=binding.createProjectionLayer({textureType:'texture-array',colorFormat:gl.RGBA8,depthFormat:gl.DEPTH_COMPONENT24,scaleFactor:1});s.updateRenderState({layers:[layer],depthNear:.05,depthFar:60});fb=gl.createFramebuffer();}
+ else{layer=new XRWebGLLayer(s,gl,{antialias:true,alpha:false,depth:true,framebufferScaleFactor:1});s.updateRenderState({baseLayer:layer,depthNear:.05,depthFar:60});}
+ const ref=await s.requestReferenceSpace('local');const samples=multi?Math.min(4,gl.getParameter(gl.MAX_SAMPLES)):null;if(multi&&samples<2)throw Error('MSAA not supported');
+ info={path:multi?'hardware multiview':'stereo',drawsPerFrame:config.batches*(multi?1:2),msaaRequested:true,msaaSamples:multi?samples:null};begin(s);
+ function frame(t,f){if(!running||stop)return;s.requestAnimationFrame(frame);tick(t,a=>{
+ const pose=f.getViewerPose(ref);if(!pose)return false;
+ const c=Math.cos(a),sn=Math.sin(a);rot.set([c,0,-sn,0,0,1,0,0,sn,0,c,0,0,0,0,1]);gl.useProgram(prog);
+ if(multi){if(pose.views.length!==2)throw Error('Expected two XR views');const sub=binding.getViewSubImage(layer,pose.views[0]),right=binding.getViewSubImage(layer,pose.views[1]);
+ if(sub.colorTexture!==right.colorTexture||sub.imageIndex!==0||right.imageIndex!==1)throw Error('Unexpected XR texture array layout');
+ gl.bindFramebuffer(gl.FRAMEBUFFER,fb);ext.framebufferTextureMultisampleMultiviewOVR(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,sub.colorTexture,0,samples,0,2);ext.framebufferTextureMultisampleMultiviewOVR(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,sub.depthStencilTexture,0,samples,0,2);
+ if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Multiview framebuffer incomplete');
+ const v=sub.viewport;gl.viewport(v.x,v.y,v.width,v.height);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+ for(let i=0;i<2;i++){mul(mv,pose.views[i].transform.inverse.matrix,rot);mul(vp,pose.views[i].projectionMatrix,mv,i*16);}gl.uniformMatrix4fv(loc,false,vp);draw();
+ }else{gl.bindFramebuffer(gl.FRAMEBUFFER,layer.framebuffer);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);for(const v of pose.views){const q=layer.getViewport(v);gl.viewport(q.x,q.y,q.width,q.height);mul(mv,v.transform.inverse.matrix,rot);mul(vp,v.projectionMatrix,mv);gl.uniformMatrix4fv(loc,false,vp.subarray(0,16));draw();}}
+ return true;
+ });}s.requestAnimationFrame(frame);
+ }catch(e){await s.end();throw e;}}};
+}
+prep.onclick=async()=>{prep.disabled=true;go.disabled=true;out.textContent='Preparing…';try{backend?.dispose();const next=canvas.cloneNode();canvas.replaceWith(next);canvas=next;config={engine:el('engine').value,triangles:Number(el('tris').value),batches:Number(el('batches').value),motion:el('motion').checked,requestedHz:72,scale:1};const data=geometry(config.triangles,config.batches);backend=await (config.engine==='three'?three(data):config.engine==='babylon'?babylon(data):raw(data,config.engine==='raw'));out.textContent='Ready: '+JSON.stringify(config);go.disabled=false;}catch(e){out.textContent='Prepare error: '+e.message;}finally{prep.disabled=false;}};
+go.onclick=async()=>{go.disabled=prep.disabled=true;try{if(!navigator.xr)throw Error('WebXR unavailable');await backend.enter();}catch(e){out.textContent='XR error: '+e.message;go.disabled=prep.disabled=false;}};
+for(const id of ['engine','tris','batches','motion'])el(id).onchange=()=>{go.disabled=true;};
+</script></html>
