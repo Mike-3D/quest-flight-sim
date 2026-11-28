@@ -3,6 +3,7 @@ import { VRButton } from 'https://cdn.jsdelivr.net/npm/three@0.181.2/examples/js
 
 
 
+import { GLTFLoader } from 'https://cdn.jsdelivr.net/npm/three@0.181.2/examples/jsm/loaders/GLTFLoader.js';
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x84c9fa);
 scene.fog = new THREE.FogExp2(0x84c9fa, 0.0008);
@@ -386,6 +387,7 @@ async function loadGeo(t){
 }
 function checkStaticWorld(){
   if(worldLocked)return;
+  if(!modelsSettled){worldStatus.textContent='Загрузка GLB кабины и экстерьера…';return;}
   const settled=t=>t.state==='ready'||t.state==='partial';
   const near=[...geoTiles.values()],far=[...farTiles.values()];
   const cx=Math.floor(geoX),cy=Math.floor(geoY);
@@ -396,10 +398,11 @@ function checkStaticWorld(){
   const ready=!geoEnabled||(!geoSpawnPending&&near.length===49&&far.length===49&&loaded===98&&hd.every(t=>t.detail==='ready'||t.detail==='failed')&&!geoActive&&!farActive&&!detailActive&&!pending);
   if(!ready){worldStatus.textContent='STATIC WORLD: загрузка '+loaded+'/'+total+' · HD '+hd.filter(t=>t.detail==='ready').length+'/'+hd.length+' · очередь '+pending;return;}
   // Warm up every texture, even when it is outside the initial camera frustum.
-  if(!warmupQueue){warmupQueue=[...near,...far].map(t=>t.mesh.material.map).filter(Boolean);warmupIndex=0;}
+  if(!warmupQueue){const textures=new Set([...near,...far].map(t=>t.mesh.material.map).filter(Boolean));importedCockpit.traverse(m=>{if(m.isMesh)for(const mat of (Array.isArray(m.material)?m.material:[m.material]))for(const v of Object.values(mat))if(v?.isTexture)textures.add(v);});warmupQueue=[...textures];warmupIndex=0;}
   if(warmupIndex<warmupQueue.length){renderer.initTexture(warmupQueue[warmupIndex++]);worldStatus.textContent='STATIC WORLD: GPU '+warmupIndex+'/'+warmupQueue.length;return;}
   // Upload geometry and compile shaders for every terrain mesh before the flight.
   const meshes=geoEnabled?[...near,...far].map(t=>t.mesh):[...chunks.values()];
+  importedCockpit.traverse(m=>{if(m.isMesh)meshes.push(m);});
   const flags=meshes.map(m=>m.frustumCulled);for(const m of meshes)m.frustumCulled=false;
   try{renderer.compile(scene,camera);renderer.render(scene,camera);}finally{meshes.forEach((m,i)=>m.frustumCulled=flags[i]);}
   worldLocked=true;warmupQueue=null;
@@ -462,7 +465,40 @@ const flightEl = document.getElementById('flight');
 const inputEl = document.getElementById('input');
 const messageEl = document.getElementById('message');
 const hud = document.getElementById('hud');
-const modelStatus='Simple cockpit · no GLB';
+let modelsSettled=false;
+let modelStatus = 'Загрузка кабины…';
+// GLB is authored facing +Z. Rotate to match the aircraft's -Z flight axis.
+const importedCockpit = new THREE.Group();
+importedCockpit.rotation.y = Math.PI;
+// Align the left pilot's eye point with the camera rig.
+importedCockpit.position.set(0.235, 0.38, 0.27);
+new GLTFLoader().load('./assets/models/Cockpit_01.glb', gltf => {
+  importedCockpit.add(gltf.scene);
+  // Exterior uses exactly the same authored coordinate system and transform.
+  new GLTFLoader().load('./assets/models/Exterior_01.glb', exterior => {
+    importedCockpit.add(exterior.scene);
+    modelStatus = 'Кабина и экстерьер GLB загружены';modelsSettled=true;
+  }, undefined, error => {
+    console.error('Exterior load failed', error);
+    modelStatus = 'Кабина загружена · ошибка экстерьера';modelsSettled=true;
+  });
+  // The supplied shell and seats contain one half only. Mirror those pieces.
+  for (const name of ['Cockpit', 'Chair01', 'Chair02']) {
+    const original = gltf.scene.getObjectByName(name);
+    if (!original) continue;
+    const mirror = new THREE.Group();
+    mirror.scale.x = -1;
+    mirror.add(original.clone(true));
+    gltf.scene.add(mirror);
+  }
+  plane.add(importedCockpit);
+  cockpit.visible = false;
+  modelStatus = 'Кабина GLB загружена';
+}, undefined, error => {
+  console.error('Cockpit load failed', error);
+  modelStatus = 'Ошибка загрузки GLB — резервная кабина';modelsSettled=true;
+});
+
 const keys = new Set();
 addEventListener('keydown', e => {
   keys.add(e.code);
@@ -518,55 +554,33 @@ camera.position.set(0, 0, 0);
 camera.rotation.set(0, 0, 0);
  // Aircraft-fixed diagnostic display, independent of headset orientation.
 const statsCanvas=document.createElement('canvas');
-statsCanvas.width=768;statsCanvas.height=512;
+statsCanvas.width=256;statsCanvas.height=128;
 const statsCtx=statsCanvas.getContext('2d');
 const statsTexture=new THREE.CanvasTexture(statsCanvas);
 statsTexture.colorSpace=THREE.SRGBColorSpace;
 statsTexture.generateMipmaps=false;
 statsTexture.minFilter=THREE.LinearFilter;
-const statsPanel=new THREE.Mesh(new THREE.PlaneGeometry(0.28,0.187),new THREE.MeshBasicMaterial({map:statsTexture,side:THREE.DoubleSide,toneMapped:false,depthTest:false,depthWrite:false}));
+const statsPanel=new THREE.Mesh(new THREE.PlaneGeometry(0.28,0.14),new THREE.MeshBasicMaterial({map:statsTexture,side:THREE.DoubleSide,toneMapped:false,depthTest:false,depthWrite:false}));
 statsPanel.renderOrder=1000;
 statsPanel.position.set(0.39,0.75,-0.09);
 statsPanel.rotation.y=-0.48;
 statsPanel.rotation.x=-0.10;
 plane.add(statsPanel);
+let lastPanelKey='';
 function drawStats(){
-  const ctx=statsCtx;
-  ctx.fillStyle='#101c23';ctx.fillRect(0,0,768,512);
-  ctx.strokeStyle='#477d83';ctx.lineWidth=5;ctx.strokeRect(5,5,758,502);
-  ctx.fillStyle='#8ddbd1';ctx.font='bold 35px monospace';ctx.fillText('FLIGHT DATA  v0.10.13',32,54);
-  const rows=[
-    ['TAS',(speed*3.6).toFixed(0)+' km/h'],
-    ['AGL',(plane.position.y-terrainHeight(plane.position.x,plane.position.z)).toFixed(0)+' m'],
-    ['V/S',(velocity.y>=0?'+':'')+velocity.y.toFixed(1)+' m/s'],
-    ['POWER',(power*100).toFixed(0)+' %'],
-    ['AoA',(alpha*180/Math.PI).toFixed(1)+' deg'],
-    ['SLIP',(beta*180/Math.PI).toFixed(1)+' deg / '+loadFactor.toFixed(2)+' G']
-  ];
-  ctx.font='29px monospace';
-  rows.forEach(([label,value],i)=>{
-    const y=90+i*35;ctx.fillStyle='#8da8ac';ctx.textAlign='left';ctx.fillText(label,32,y);
-    ctx.fillStyle='#e2f8ed';ctx.textAlign='right';ctx.fillText(value,736,y);
-  });
-  ctx.textAlign='left';ctx.font='bold 38px monospace';ctx.fillStyle='#e2f8ed';
-  ctx.fillText('DRAW CALLS: '+drawCalls,32,322);
-  ctx.font='25px monospace';ctx.fillStyle='#8ddbd1';
-  ctx.fillText('AVG '+drawAverage.toFixed(0)+' | PEAK '+drawPeak+' | '+(renderer.xr.isPresenting?'STEREO':'MONO'),32,356);
-  ctx.fillText('TRIANGLES '+drawTriangles.toLocaleString('en-US'),32,388);
-  ctx.fillText('FPS '+fps.toFixed(0)+' | MAX '+peakFrameMs.toFixed(1)+' ms',32,421);
-  ctx.fillText('PHYS '+physicsMs.toFixed(2)+' | LAND '+terrainMs.toFixed(2)+' ms',32,453);
-  ctx.fillText((worldLocked&&diagMode===0?'STATIC':diagModes[diagMode])+' | '+(xrHz||'?')+'Hz | '+(diagMode===5?(timingMode?'STEP':'TIME'):timingNames[timingMode])+(refreshNote.includes('FAIL')||refreshNote.includes('UNSUPPORTED')?' !':''),32,487);
-  if(traceHud){
-    ctx.fillStyle='#101c23';ctx.fillRect(12,12,744,392);
-    ctx.textAlign='left';ctx.font='bold 32px monospace';ctx.fillStyle='#e2f8ed';ctx.fillText('FRAME TIMING | LAST 6s',25,48);
-    ctx.font='23px monospace';ctx.fillStyle='#f3dc82';ctx.fillText('XR',25,82);ctx.fillStyle='#78d6ff';ctx.fillText('CALLBACK',105,82);ctx.fillStyle='#f29470';ctx.fillText('CPU',265,82);ctx.fillStyle='#ff5577';ctx.fillText('MARK',370,82);ctx.fillStyle='#a0e0a0';ctx.fillText('HUD',490,82);
-    plotTrace(ctx,94,100,648,246,6);
-    const period=1000/(xrHz||72);ctx.font='19px monospace';ctx.fillStyle='#e2f8ed';
-    for(let k=0;k<=3;k++)ctx.fillText((k*period).toFixed(1),25,346-k*82+5);
-    for(let k=0;k<=6;k++){const xx=94+k*108;ctx.textAlign=k===6?'right':k===0?'left':'center';ctx.fillText(k===6?'NOW':'-'+(6-k)+'s',xx,371);}
-    ctx.textAlign='left';ctx.fillText('DC '+drawCalls+' | TRI '+drawTriangles.toLocaleString('en-US'),25,396);
-  }
-  statsTexture.needsUpdate=true;
+ const ctx=statsCtx;
+ const line1='SPD '+Math.round(speed*3.6)+'  AGL '+Math.round(plane.position.y-terrainHeight(plane.position.x,plane.position.z));
+ const line2='FPS '+Math.round(fps)+'  DC '+drawCalls;
+ const line3='TRI '+Math.round(drawTriangles/1000)+'k  '+(xrHz||'?')+'Hz';
+ const line4=(worldLocked&&diagMode===0?'STATIC':diagModes[diagMode])+'  '+(timingMode?'SYNC':'RAW');
+ const key=[line1,line2,line3,line4].join('|');
+ if(!traceHud&&key===lastPanelKey)return false;
+ lastPanelKey=traceHud?'':key;
+ ctx.fillStyle='#101c23';ctx.fillRect(0,0,256,128);
+ ctx.fillStyle='#e2f8ed';ctx.textAlign='left';ctx.font='bold 17px monospace';
+ if(traceHud){ctx.font='12px monospace';ctx.fillText('XR / CALLBACK / CPU',5,13);plotTrace(ctx,5,18,246,83,6);ctx.fillText('6s   FPS '+Math.round(fps)+' DC '+drawCalls,5,121);}
+ else{ctx.fillText(line1,6,23);ctx.fillText(line2,6,50);ctx.fillText(line3,6,77);ctx.fillText(line4,6,104);}
+ statsTexture.needsUpdate=true;return true;
 }
 
 
@@ -628,7 +642,7 @@ function drawDiagnosticFrame(){
     for(const t of farTiles.values())apply(t.mesh,true);
     for(const m of chunks.values())apply(m,false);
     if(diagMode>=4){saved.push([runway,runway.visible,runway.material]);runway.visible=false;
-      for(const m of [cockpit]){saved.push([m,m.visible,undefined]);m.visible=false;}
+      for(const m of [cockpit,importedCockpit]){saved.push([m,m.visible,undefined]);m.visible=false;}
     }
   }
   testHorizon.visible=diagMode>=4;
@@ -761,7 +775,7 @@ function physicsStep(dt,controls){
 }
 // Fixed-size frame recorder: no per-frame object allocation or GPU readback.
 const traceN=8192,traceStride=12,trace=new Float64Array(traceN*traceStride);
-let traceCount=0,traceStart=0,tracePrevWall=0,traceMarker=false,markHeld=false,traceHud=true,traceSteps=0,graphHeld=false;
+let traceCount=0,traceStart=0,tracePrevWall=0,traceMarker=false,markHeld=false,traceHud=false,traceSteps=0,graphHeld=false;
 const traceQ=new THREE.Quaternion();let traceQValid=false;
 function traceReset(){traceCount=0;traceStart=0;tracePrevWall=0;traceMarker=false;markHeld=false;traceQValid=false;}
 function traceFrame(t,wall,dt,phys,land,hudCost,renderCost,steps,hudUpdated){
@@ -788,7 +802,7 @@ function plotTrace(ctx,x,y,w,h,seconds){
 }
 function exportTrace(){
  const rows=[];for(let j=Math.max(0,traceCount-traceN);j<traceCount;j++){const i=(j%traceN)*traceStride;rows.push(Array.from(trace.subarray(i,i+traceStride),v=>+v.toFixed(4)));}
- return {version:'0.10.13',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz'],rows};
+ return {version:'0.10.14',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz'],rows};
 }
 function showTraceReport(){
  const el=document.getElementById('traceReport'),cv=document.getElementById('traceGraph');if(!traceCount)return;
@@ -856,19 +870,19 @@ renderer.setAnimationLoop((time)=>{
   const terrainCost=performance.now()-startTerrain;
   terrainMs=terrainMs*0.9+terrainCost*0.1;terrainPeak=Math.max(terrainPeak,terrainCost);
   hudTimer += dt;
-  if (hudTimer > 0.25) {
+  if (hudTimer > 1.0) {
     hudTimer = 0;
-    const traceHudStart=performance.now();if(panelEnabled){drawStats();traceHudUpdated=true;}traceHudCost=performance.now()-traceHudStart;
+    const traceHudStart=performance.now();if(panelEnabled){traceHudUpdated=drawStats();}traceHudCost=performance.now()-traceHudStart;
     if(!renderer.xr.isPresenting){
     flightEl.textContent = `Скорость: ${(speed*3.6).toFixed(0)} км/ч · Газ: ${(power*100).toFixed(0)}% · AoA: ${(alpha*180/Math.PI).toFixed(1)}° · Slip: ${(beta*180/Math.PI).toFixed(1)}° · Высота над землёй: ${(plane.position.y-terrainHeight(plane.position.x,plane.position.z)).toFixed(0)} м`;
     inputEl.textContent = `Контроллеры: ${controls.controllers} · Правый: ${controls.steerX.toFixed(1)}, ${controls.steerY.toFixed(1)} · Левый: ${controls.throttle.toFixed(1)}`;
-    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.13: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
+    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.14: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
     }
   }
   const traceRenderStart=performance.now();drawDiagnosticFrame();
   traceFrame(time,traceWall,rawDt*1000,tracePhys,terrainCost,traceHudCost,performance.now()-traceRenderStart,traceStepCount,traceHudUpdated);
 });
-renderer.xr.addEventListener('sessionstart', () => { if(staticWorld&&worldLocked)reset();traceReset();traceHud=true;panelEnabled=true;statsPanel.visible=true;resetRenderStats();syncRefresh(); const session=renderer.xr.getSession();session?.addEventListener('frameratechange',syncRefresh);refreshNote=''; lastTime = null; accumulator=0; previousPosition.copy(currentPosition); previousAttitude.copy(currentAttitude); hud.classList.add('hidden'); document.getElementById('reset').style.display='none'; toggleRefresh(); });
+renderer.xr.addEventListener('sessionstart', () => { if(staticWorld&&worldLocked)reset();traceReset();traceHud=false;lastPanelKey='';panelEnabled=true;statsPanel.visible=true;resetRenderStats();syncRefresh(); const session=renderer.xr.getSession();session?.addEventListener('frameratechange',syncRefresh);refreshNote=''; lastTime = null; accumulator=0; previousPosition.copy(currentPosition); previousAttitude.copy(currentAttitude); hud.classList.add('hidden'); document.getElementById('reset').style.display='none'; toggleRefresh(); });
 renderer.xr.addEventListener('sessionend', () => { showTraceReport();resetRenderStats();physicsDt=1/180; xrHz=0;refreshNote='';lastTime = null; accumulator=0; previousPosition.copy(currentPosition); previousAttitude.copy(currentAttitude); hud.classList.remove('hidden'); document.getElementById('reset').style.display=''; });
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
