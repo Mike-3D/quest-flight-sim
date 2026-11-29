@@ -108,3 +108,5 @@ v0.1: minimal world, cockpit, flight motion, thumbstick inputs, desktop controls
 - v0.10.17: mipmapped terrain restored, mip generation only on final stripe using Three copyTextureToTexture. Continuous synthetic upload stress, two preallocated 256² textures, right grip/U cycles OFF / 64 KiB per frame / 256 KiB per frame; ?upload=1 starts 64 KiB. Static world isolates test from terrain streaming; trace records synthetic bytes, mip generations and mode. No network or texture allocation during synthetic test.
 
 - v0.10.18: cabin/exterior opaque mesh dynamic directional shadow map 1024² PCF, 12 m coverage following aircraft with fixed world sun direction. No terrain shadows. Left grip/L toggles shadow updates and receiving; prewarm both variants before VR. Trace adds shadow state. 72/90 Hz, pooled photo uploads and stress tests retained.
+
+- v0.10.19: switch to Cockpit_02.glb, retaining previous positioning, named-node mirroring, Exterior_01, shadows and performance settings. Original asset remains in repository.
