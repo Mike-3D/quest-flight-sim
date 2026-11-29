@@ -34,7 +34,7 @@ let cabinEnvironment=null;
 function prepareCabinEnvironment(){
  if(cabinEnvironment)return;
  const w=256,h=128,data=new Uint8Array(w*h*4);
- const sky=new THREE.Color(0x84c9fa),zenith=new THREE.Color(0x477dac),ground=new THREE.Color(0x62635f),horizon=new THREE.Color(0xd4e3e8);
+ const sky=new THREE.Color(0x84c9fa),zenith=new THREE.Color(0x477dac),ground=new THREE.Color(0x454643),horizon=new THREE.Color(0xd4e3e8);
  const color=new THREE.Color(),dir=new THREE.Vector3(),lightDir=new THREE.Vector3(-200,400,-250).normalize();
  for(let y=0;y<h;y++){
   const lat=(y+.5)/h*Math.PI,up=Math.cos(lat),r=Math.sin(lat);
@@ -642,6 +642,21 @@ function sharpenCockpit(root){
  }
 }
 // Keep the exterior independent of the cockpit, and report exact loader failures.
+// SpeedNeedle pivot is at the dial centre; its local +Y points towards zero.
+// Dial face is rotated 180 degrees about Y relative to the needle, so local +Z
+// rotation moves the tip clockwise as seen by the pilot.
+let speedNeedle=null;
+const needleZero=new THREE.Quaternion(),needleSpin=new THREE.Quaternion(),needleAxis=new THREE.Vector3(0,0,1);
+// Calibrated against the non-linear tick marks on Cockpit_03's actual dial (knots).
+const speedDial=[[0,0],[20,12],[30,39],[40,72],[50,108],[60,144],[70,177],[80,210],[90,240],[100,270],[110,298],[120,324],[130,346]];
+function updateSpeedNeedle(){
+ if(!speedNeedle)return;
+ const k=THREE.MathUtils.clamp(speed*1.94384449,0,130);
+ let i=1;while(i<speedDial.length-1&&k>speedDial[i][0])i++;
+ const a=speedDial[i-1],b=speedDial[i],deg=THREE.MathUtils.lerp(a[1],b[1],(k-a[0])/(b[0]-a[0]));
+ needleSpin.setFromAxisAngle(needleAxis,THREE.MathUtils.degToRad(deg));
+ speedNeedle.quaternion.copy(needleZero).multiply(needleSpin);
+}
 const modelLoader=new GLTFLoader();
 // Remove material references to missing image sources before GLTFLoader resolves them.
 // Keep valid WebP and packed ORM textures untouched.
@@ -673,7 +688,7 @@ const modelReport=document.createElement('div');
 modelReport.style.cssText='position:fixed;left:12px;bottom:60px;max-width:90vw;z-index:100;color:white;background:#18232c;padding:8px;font:13px monospace;white-space:pre-wrap;pointer-events:none';
 document.body.appendChild(modelReport);
 function reportModels(){
- modelStatus='Cockpit_03 '+(cockpitLoaded?'OK':'pending/error')+' · Exterior_01 '+(exteriorLoaded?'OK':'pending/error')+' · AF '+cockpitFilter+'x';
+ modelStatus='Cockpit_03 '+(cockpitLoaded?'OK':'pending/error')+' · Exterior_02 '+(exteriorLoaded?'OK':'pending/error')+' · AF '+cockpitFilter+'x';
  modelReport.textContent=modelStatus+(modelErrors.length?'\n'+modelErrors.join('\n'):'');
  modelReport.style.display=modelErrors.length?'block':'none';
 }
@@ -690,15 +705,17 @@ async function loadAircraft(){
  await Promise.allSettled([
   modelLoader.loadAsync('./assets/models/Cockpit_03.glb').then(gltf=>{
    sharpenCockpit(gltf.scene);
+   speedNeedle=gltf.scene.getObjectByName('SpeedNeedle')||null;
+   if(speedNeedle)needleZero.copy(speedNeedle.quaternion);else console.warn('SpeedNeedle not found');
    for(const name of ['Cockpit','Chair01','Chair02']){
     const original=gltf.scene.getObjectByName(name);if(!original)continue;
     const mirror=new THREE.Group();mirror.scale.x=-1;mirror.add(original.clone(true));gltf.scene.add(mirror);
    }
    markShadowMeshes(gltf.scene);importedCockpit.add(gltf.scene);cockpit.visible=false;cockpitLoaded=true;
   }).catch(e=>{console.error('Cockpit_03',e);modelErrors.push('Cockpit_03: '+(e?.message||e?.type||String(e)));}),
-  modelLoader.loadAsync('./assets/models/Exterior_01.glb').then(gltf=>{
+  modelLoader.loadAsync('./assets/models/Exterior_02.glb').then(gltf=>{
    markShadowMeshes(gltf.scene);importedCockpit.add(gltf.scene);exteriorLoaded=true;
-  }).catch(e=>{console.error('Exterior_01',e);modelErrors.push('Exterior_01: '+(e?.message||e?.type||String(e)));})
+  }).catch(e=>{console.error('Exterior_02',e);modelErrors.push('Exterior_02: '+(e?.message||e?.type||String(e)));})
  ]);
  reportModels();modelsSettled=true;
 }
@@ -1021,7 +1038,7 @@ function plotTrace(ctx,x,y,w,h,seconds){
 }
 function exportTrace(){
  const rows=[];for(let j=Math.max(0,traceCount-traceN);j<traceCount;j++){const i=(j%traceN)*traceStride;rows.push(Array.from(trace.subarray(i,i+traceStride),v=>+v.toFixed(4)));}
- return {version:'0.10.28',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
+ return {version:'0.10.29',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
 }
 function showTraceReport(){
  const el=document.getElementById('traceReport'),cv=document.getElementById('traceGraph');if(!traceCount)return;
@@ -1097,11 +1114,12 @@ renderer.setAnimationLoop((time)=>{
     if(!renderer.xr.isPresenting){
     flightEl.textContent = `Скорость: ${(speed*3.6).toFixed(0)} км/ч · Газ: ${(power*100).toFixed(0)}% · AoA: ${(alpha*180/Math.PI).toFixed(1)}° · Slip: ${(beta*180/Math.PI).toFixed(1)}° · Высота над землёй: ${(plane.position.y-terrainHeight(plane.position.x,plane.position.z)).toFixed(0)} м`;
     inputEl.textContent = `Контроллеры: ${controls.controllers} · Правый: ${controls.steerX.toFixed(1)}, ${controls.steerY.toFixed(1)} · Левый: ${controls.throttle.toFixed(1)}`;
-    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.28: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
+    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.29: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
     }
   }
   if(photoBytesFrame||photoAllocFrame)photoLampUntil=performance.now()+250;
   uploadLampMat.color.setHex((photoJob||performance.now()<photoLampUntil)?0xff3030:0x36df69);
+  updateSpeedNeedle();
   updateCabinSun();
   const traceRenderStart=performance.now();drawDiagnosticFrame();
   traceFrame(time,traceWall,rawDt*1000,tracePhys,terrainCost,traceHudCost,performance.now()-traceRenderStart,traceStepCount,traceHudUpdated);
