@@ -602,34 +602,46 @@ function sharpenCockpit(root){
   tex.needsUpdate=true;
  }
 }
-new GLTFLoader().load('./assets/models/Cockpit_03.glb', gltf => {
-  sharpenCockpit(gltf.scene);
-  importedCockpit.add(gltf.scene);
-  // Exterior uses exactly the same authored coordinate system and transform.
-  new GLTFLoader().load('./assets/models/Exterior_01.glb', exterior => {
-    importedCockpit.add(exterior.scene);markShadowMeshes(exterior.scene);
-    modelStatus = 'Кабина и экстерьер GLB загружены · AF '+cockpitFilter+'x';modelsSettled=true;
-  }, undefined, error => {
-    console.error('Exterior load failed', error);
-    modelStatus = 'Кабина загружена · ошибка экстерьера';modelsSettled=true;
-  });
-  // The supplied shell and seats contain one half only. Mirror those pieces.
-  for (const name of ['Cockpit', 'Chair01', 'Chair02']) {
-    const original = gltf.scene.getObjectByName(name);
-    if (!original) continue;
-    const mirror = new THREE.Group();
-    mirror.scale.x = -1;
-    mirror.add(original.clone(true));
-    gltf.scene.add(mirror);
-  }
-  markShadowMeshes(gltf.scene);
-  plane.add(importedCockpit);
-  cockpit.visible = false;
-  modelStatus = 'Кабина GLB загружена';
-}, undefined, error => {
-  console.error('Cockpit load failed', error);
-  modelStatus = 'Ошибка загрузки GLB — резервная кабина';modelsSettled=true;
-});
+// Keep the exterior independent of the cockpit, and report exact loader failures.
+const modelLoader=new GLTFLoader();
+const modelErrors=[];
+let cockpitLoaded=false,exteriorLoaded=false;
+plane.add(importedCockpit);
+const modelReport=document.createElement('div');
+modelReport.style.cssText='position:fixed;left:12px;bottom:60px;max-width:90vw;z-index:100;color:white;background:#18232c;padding:8px;font:13px monospace;white-space:pre-wrap;pointer-events:none';
+document.body.appendChild(modelReport);
+function reportModels(){
+ modelStatus='Cockpit_03 '+(cockpitLoaded?'OK':'pending/error')+' · Exterior_01 '+(exteriorLoaded?'OK':'pending/error')+' · AF '+cockpitFilter+'x';
+ modelReport.textContent=modelStatus+(modelErrors.length?'\n'+modelErrors.join('\n'):'');
+ modelReport.style.display=modelErrors.length?'block':'none';
+}
+async function loadAircraft(){
+ // Blender can optionally export Draco geometry together with WebP.
+ try{
+  const {DRACOLoader}=await import('https://cdn.jsdelivr.net/npm/three@0.181.2/examples/jsm/loaders/DRACOLoader.js');
+  const draco=new DRACOLoader();draco.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.181.2/examples/jsm/libs/draco/gltf/');modelLoader.setDRACOLoader(draco);
+ }catch(e){console.warn('Draco setup',e);}
+ try{
+  const {MeshoptDecoder}=await import('https://cdn.jsdelivr.net/npm/three@0.181.2/examples/jsm/libs/meshopt_decoder.module.js');
+  modelLoader.setMeshoptDecoder(MeshoptDecoder);
+ }catch(e){console.warn('Meshopt setup',e);}
+ await Promise.allSettled([
+  modelLoader.loadAsync('./assets/models/Cockpit_03.glb').then(gltf=>{
+   sharpenCockpit(gltf.scene);
+   for(const name of ['Cockpit','Chair01','Chair02']){
+    const original=gltf.scene.getObjectByName(name);if(!original)continue;
+    const mirror=new THREE.Group();mirror.scale.x=-1;mirror.add(original.clone(true));gltf.scene.add(mirror);
+   }
+   markShadowMeshes(gltf.scene);importedCockpit.add(gltf.scene);cockpit.visible=false;cockpitLoaded=true;
+  }).catch(e=>{console.error('Cockpit_03',e);modelErrors.push('Cockpit_03: '+(e?.message||e?.type||String(e)));}),
+  modelLoader.loadAsync('./assets/models/Exterior_01.glb').then(gltf=>{
+   markShadowMeshes(gltf.scene);importedCockpit.add(gltf.scene);exteriorLoaded=true;
+  }).catch(e=>{console.error('Exterior_01',e);modelErrors.push('Exterior_01: '+(e?.message||e?.type||String(e)));})
+ ]);
+ reportModels();modelsSettled=true;
+}
+loadAircraft().catch(e=>{modelErrors.push(String(e));reportModels();modelsSettled=true;});
+
 
 const keys = new Set();
 addEventListener('keydown', e => {
@@ -947,7 +959,7 @@ function plotTrace(ctx,x,y,w,h,seconds){
 }
 function exportTrace(){
  const rows=[];for(let j=Math.max(0,traceCount-traceN);j<traceCount;j++){const i=(j%traceN)*traceStride;rows.push(Array.from(trace.subarray(i,i+traceStride),v=>+v.toFixed(4)));}
- return {version:'0.10.24',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
+ return {version:'0.10.25',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
 }
 function showTraceReport(){
  const el=document.getElementById('traceReport'),cv=document.getElementById('traceGraph');if(!traceCount)return;
@@ -1023,7 +1035,7 @@ renderer.setAnimationLoop((time)=>{
     if(!renderer.xr.isPresenting){
     flightEl.textContent = `Скорость: ${(speed*3.6).toFixed(0)} км/ч · Газ: ${(power*100).toFixed(0)}% · AoA: ${(alpha*180/Math.PI).toFixed(1)}° · Slip: ${(beta*180/Math.PI).toFixed(1)}° · Высота над землёй: ${(plane.position.y-terrainHeight(plane.position.x,plane.position.z)).toFixed(0)} м`;
     inputEl.textContent = `Контроллеры: ${controls.controllers} · Правый: ${controls.steerX.toFixed(1)}, ${controls.steerY.toFixed(1)} · Левый: ${controls.throttle.toFixed(1)}`;
-    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.24: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
+    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.25: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
     }
   }
   if(photoBytesFrame||photoAllocFrame)photoLampUntil=performance.now()+250;
