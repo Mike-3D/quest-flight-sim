@@ -657,6 +657,39 @@ function updateSpeedNeedle(){
  needleSpin.setFromAxisAngle(needleAxis,THREE.MathUtils.degToRad(deg));
  speedNeedle.quaternion.copy(needleZero).multiply(needleSpin);
 }
+// Instrument transforms calibrated from Cockpit_03 GLB node orientations and dial artwork.
+const instrumentNames=['Cylinder006','AltitudeNeedle','I_alt_arrow_10K','I_vert_speed','Throttle','Cylinder011'];
+const instruments=new Map();
+const instrumentSpin=new THREE.Quaternion(),instrumentAxis=new THREE.Vector3(0,0,1);
+let indicatedRPM=2000+(5500-2000)*.34,indicatedVSI=0;
+function bindInstruments(root){
+ for(const name of instrumentNames){
+  const node=root.getObjectByName(name);
+  if(node)instruments.set(name,{node,q:node.quaternion.clone(),p:node.position.clone()});
+  else console.warn('Instrument not found: '+name);
+ }
+}
+function rotateInstrument(name,degrees){
+ const a=instruments.get(name);if(!a)return;
+ instrumentSpin.setFromAxisAngle(instrumentAxis,THREE.MathUtils.degToRad(degrees));
+ a.node.quaternion.copy(a.q).multiply(instrumentSpin);
+}
+function updateInstruments(dt){
+ // Engine currently models shaft power, not crankshaft dynamics. Approximate RPM.
+ indicatedRPM=THREE.MathUtils.damp(indicatedRPM,2000+3500*power,4,dt);
+ indicatedVSI=THREE.MathUtils.damp(indicatedVSI,velocity.y*196.850394,2,dt);
+ const feet=plane.position.y*3.280839895;
+ // Local Z of these four needles points towards the pilot, opposite SpeedNeedle.
+ rotateInstrument('Cylinder006',-(THREE.MathUtils.clamp(indicatedRPM,0,6000)*.045-.109));
+ rotateInstrument('AltitudeNeedle',-(178.910+feet*.36));
+ rotateInstrument('I_alt_arrow_10K',-(178.815+feet*.036));
+ rotateInstrument('I_vert_speed',-(THREE.MathUtils.clamp(indicatedVSI,-2000,2000)*.09-1.473));
+ // Both original node translations share the authored aircraft +Z forward direction.
+ // The throttle is a push/pull control; idle positions and rotations are preserved.
+ for(const name of ['Throttle','Cylinder011']){
+  const a=instruments.get(name);if(a){a.node.position.copy(a.p);a.node.position.z+=.045*power;}
+ }
+}
 const modelLoader=new GLTFLoader();
 // Remove material references to missing image sources before GLTFLoader resolves them.
 // Keep valid WebP and packed ORM textures untouched.
@@ -705,6 +738,7 @@ async function loadAircraft(){
  await Promise.allSettled([
   modelLoader.loadAsync('./assets/models/Cockpit_03.glb').then(gltf=>{
    sharpenCockpit(gltf.scene);
+   bindInstruments(gltf.scene);
    speedNeedle=gltf.scene.getObjectByName('SpeedNeedle')||null;
    if(speedNeedle)needleZero.copy(speedNeedle.quaternion);else console.warn('SpeedNeedle not found');
    for(const name of ['Cockpit','Chair01','Chair02']){
@@ -760,7 +794,7 @@ function reset(){
   const startYaw=geoEnabled?0.85:0;
   plane.rotation.set(0.046,startYaw,0,'YXZ');
   velocity.set(-38*Math.sin(startYaw),0,-38*Math.cos(startYaw));omega.set(0,0,0);
-  speed=38;power=0.34;alpha=0.046;beta=0;rudder=0;loadFactor=1;lastStatus='';
+  speed=38;power=0.34;indicatedRPM=2000+3500*power;indicatedVSI=0;alpha=0.046;beta=0;rudder=0;loadFactor=1;lastStatus='';
   previousPosition.copy(plane.position);currentPosition.copy(plane.position);
   previousAttitude.copy(plane.quaternion);currentAttitude.copy(plane.quaternion);
   accumulator=0;
@@ -1038,7 +1072,7 @@ function plotTrace(ctx,x,y,w,h,seconds){
 }
 function exportTrace(){
  const rows=[];for(let j=Math.max(0,traceCount-traceN);j<traceCount;j++){const i=(j%traceN)*traceStride;rows.push(Array.from(trace.subarray(i,i+traceStride),v=>+v.toFixed(4)));}
- return {version:'0.10.29',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
+ return {version:'0.10.30',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
 }
 function showTraceReport(){
  const el=document.getElementById('traceReport'),cv=document.getElementById('traceGraph');if(!traceCount)return;
@@ -1114,12 +1148,13 @@ renderer.setAnimationLoop((time)=>{
     if(!renderer.xr.isPresenting){
     flightEl.textContent = `Скорость: ${(speed*3.6).toFixed(0)} км/ч · Газ: ${(power*100).toFixed(0)}% · AoA: ${(alpha*180/Math.PI).toFixed(1)}° · Slip: ${(beta*180/Math.PI).toFixed(1)}° · Высота над землёй: ${(plane.position.y-terrainHeight(plane.position.x,plane.position.z)).toFixed(0)} м`;
     inputEl.textContent = `Контроллеры: ${controls.controllers} · Правый: ${controls.steerX.toFixed(1)}, ${controls.steerY.toFixed(1)} · Левый: ${controls.throttle.toFixed(1)}`;
-    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.29: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
+    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.30: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
     }
   }
   if(photoBytesFrame||photoAllocFrame)photoLampUntil=performance.now()+250;
   uploadLampMat.color.setHex((photoJob||performance.now()<photoLampUntil)?0xff3030:0x36df69);
   updateSpeedNeedle();
+  updateInstruments(dt);
   updateCabinSun();
   const traceRenderStart=performance.now();drawDiagnosticFrame();
   traceFrame(time,traceWall,rawDt*1000,tracePhys,terrainCost,traceHudCost,performance.now()-traceRenderStart,traceStepCount,traceHudUpdated);
