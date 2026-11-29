@@ -34,7 +34,7 @@ let cabinEnvironment=null;
 function prepareCabinEnvironment(){
  if(cabinEnvironment)return;
  const w=256,h=128,data=new Uint8Array(w*h*4);
- const sky=new THREE.Color(0x84c9fa),zenith=new THREE.Color(0x477dac),ground=new THREE.Color(0x777d5c),horizon=new THREE.Color(0xd4e3e8);
+ const sky=new THREE.Color(0x84c9fa),zenith=new THREE.Color(0x477dac),ground=new THREE.Color(0x62635f),horizon=new THREE.Color(0xd4e3e8);
  const color=new THREE.Color(),dir=new THREE.Vector3(),lightDir=new THREE.Vector3(-200,400,-250).normalize();
  for(let y=0;y<h;y++){
   const lat=(y+.5)/h*Math.PI,up=Math.cos(lat),r=Math.sin(lat);
@@ -58,11 +58,14 @@ renderer.shadowMap.type=THREE.PCFShadowMap;
 let cabinShadows=new URLSearchParams(location.search).get('shadows')!=='off',shadowHeld=false;
 const sunOffset=new THREE.Vector3(-200,400,-250);
 sun.castShadow=true;
-sun.shadow.mapSize.set(1024,1024);
+const shadowSize=new URLSearchParams(location.search).get('shadowSize')==='1024'?1024:2048;
+sun.shadow.mapSize.set(shadowSize,shadowSize);
 sun.shadow.camera.left=-6;sun.shadow.camera.right=6;sun.shadow.camera.top=6;sun.shadow.camera.bottom=-6;
 sun.shadow.camera.near=1;sun.shadow.camera.far=40;
 sun.shadow.bias=-0.00015;sun.shadow.normalBias=0.015;
-sun.shadow.radius=2;
+// PCF in r181 uses 17 depth comparisons with a radius in shadow-map texels.
+// Compensate for doubled resolution and slightly soften the world-space filter.
+sun.shadow.radius=shadowSize===2048?4.5:2;
 sun.shadow.camera.updateProjectionMatrix();
 function updateCabinSun(){
  sun.target.position.copy(plane.position);
@@ -1018,7 +1021,7 @@ function plotTrace(ctx,x,y,w,h,seconds){
 }
 function exportTrace(){
  const rows=[];for(let j=Math.max(0,traceCount-traceN);j<traceCount;j++){const i=(j%traceN)*traceStride;rows.push(Array.from(trace.subarray(i,i+traceStride),v=>+v.toFixed(4)));}
- return {version:'0.10.27',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
+ return {version:'0.10.28',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
 }
 function showTraceReport(){
  const el=document.getElementById('traceReport'),cv=document.getElementById('traceGraph');if(!traceCount)return;
@@ -1094,7 +1097,7 @@ renderer.setAnimationLoop((time)=>{
     if(!renderer.xr.isPresenting){
     flightEl.textContent = `Скорость: ${(speed*3.6).toFixed(0)} км/ч · Газ: ${(power*100).toFixed(0)}% · AoA: ${(alpha*180/Math.PI).toFixed(1)}° · Slip: ${(beta*180/Math.PI).toFixed(1)}° · Высота над землёй: ${(plane.position.y-terrainHeight(plane.position.x,plane.position.z)).toFixed(0)} м`;
     inputEl.textContent = `Контроллеры: ${controls.controllers} · Правый: ${controls.steerX.toFixed(1)}, ${controls.steerY.toFixed(1)} · Левый: ${controls.throttle.toFixed(1)}`;
-    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.27: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
+    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.28: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
     }
   }
   if(photoBytesFrame||photoAllocFrame)photoLampUntil=performance.now()+250;
