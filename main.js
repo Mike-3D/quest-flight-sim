@@ -29,6 +29,30 @@ const sun = new THREE.DirectionalLight(0xfff2d4, 2.0);
 sun.position.set(-200, 400, -250);
 scene.add(sun);
 scene.add(sun.target);
+// Analytic sky/ground reflection environment, filtered once before VR.
+let cabinEnvironment=null;
+function prepareCabinEnvironment(){
+ if(cabinEnvironment)return;
+ const w=256,h=128,data=new Uint8Array(w*h*4);
+ const sky=new THREE.Color(0x84c9fa),zenith=new THREE.Color(0x477dac),ground=new THREE.Color(0x777d5c),horizon=new THREE.Color(0xd4e3e8);
+ const color=new THREE.Color(),dir=new THREE.Vector3(),lightDir=new THREE.Vector3(-200,400,-250).normalize();
+ for(let y=0;y<h;y++){
+  const lat=(y+.5)/h*Math.PI,up=Math.cos(lat),r=Math.sin(lat);
+  for(let x=0;x<w;x++){
+   const phi=(x+.5)/w*Math.PI*2;
+   if(up>=0){color.copy(horizon).lerp(sky,Math.min(1,up*4)).lerp(zenith,up*.55);}else color.copy(horizon).lerp(ground,Math.min(1,-up*5));
+   dir.set(-r*Math.cos(phi),up,r*Math.sin(phi));
+   const glow=Math.pow(Math.max(0,dir.dot(lightDir)),32)*.55;
+   color.r=Math.min(1,color.r+glow);color.g=Math.min(1,color.g+glow*.9);color.b=Math.min(1,color.b+glow*.7);
+   const i=(y*w+x)*4;data[i]=Math.round(color.r*255);data[i+1]=Math.round(color.g*255);data[i+2]=Math.round(color.b*255);data[i+3]=255;
+  }
+ }
+ const tex=new THREE.DataTexture(data,w,h,THREE.RGBAFormat);tex.colorSpace=THREE.LinearSRGBColorSpace;tex.mapping=THREE.EquirectangularReflectionMapping;tex.flipY=true;tex.needsUpdate=true;
+ const pmrem=new THREE.PMREMGenerator(renderer);
+ cabinEnvironment=pmrem.fromEquirectangular(tex);
+ scene.environment=cabinEnvironment.texture;scene.environmentIntensity=.8;
+ tex.dispose();pmrem.dispose();
+}
 renderer.shadowMap.enabled=true;
 renderer.shadowMap.type=THREE.PCFShadowMap;
 let cabinShadows=new URLSearchParams(location.search).get('shadows')!=='off',shadowHeld=false;
@@ -72,6 +96,8 @@ const geoEnabled=!!geoKey;
 const staticWorld=new URLSearchParams(location.search).get('world')==='static';
 let initialWorldReady=false;
 let worldLocked=false, warmupQueue=null, warmupIndex=0;
+const desktopFlight=new URLSearchParams(location.search).get('desktop')==='1';
+let flightStarted=desktopFlight;
 const worldStatus=document.getElementById('worldStatus');
 document.body.classList.add('world-loading');
 if(geoEnabled){scene.fog.density=0.00010;camera.far=20000;camera.updateProjectionMatrix();}
@@ -125,7 +151,7 @@ function installPhoto(t,isFar,source,level){
  return new Promise(resolve=>{textureReady.push({t,isFar,source,level,resolve});});
 }
 // Reusable GPU allocations. Source pixels are staged into a non-rendered DataTexture.
-const photoPools=new Map(),photoSpareTargets=new Map([[256,8],[1024,2]]);
+const photoPools=new Map(),photoSpareTargets=new Map([[256,32],[1024,2]]);
 const photoChunkBytes=64*1024;
 let photoJob=null,photoBytesFrame=0,photoAllocFrame=0,photoLampUntil=0,photoMipFrame=0;
 let stressMode=Number(new URLSearchParams(location.search).get('upload')||0)===1?1:0,stressHeld=false,stressRow=0,stressIndex=0,stressBytesFrame=0,stressTextures=[];
@@ -151,7 +177,8 @@ function beginPhoto(job){
  let data,w,h;
  if(source.rgba){data=source.rgba;w=source.w;h=source.h;}
  else{w=source.width;h=source.height;const cv=document.createElement('canvas');cv.width=w;cv.height=h;const cx=cv.getContext('2d',{willReadFrequently:true});cx.drawImage(source,0,0);source.close?.();data=cx.getImageData(0,0,w,h).data;}
- const tex=poolFor(w,h).pop()||allocatePhoto(w,h);
+ const tex=poolFor(w,h).pop()||(!initialWorldReady?allocatePhoto(w,h):null);
+ if(!tex){job.resolve(false);geoError='GPU photo pool exhausted '+w+'x'+h;return null;}
  return {...job,data,w,h,tex,row:0};
 }
 function processPhoto(){
@@ -172,9 +199,13 @@ function processPhoto(){
   photoBytesFrame+=rows*stride;j.row+=rows;
   if(j.row===j.h){
    const t=j.t;
-   if(t.mesh.material!==geoMat){const old=t.mesh.material.map;t.mesh.material.map=j.tex;releasePhoto(old);}
+   if(t.mesh.material!==geoMat){const old=t.mesh.material.map;t.mesh.material.map=j.tex;
+    if(!j.isFar&&j.level===16&&old?.image?.width===256)t.basePhoto=old;else if(old!==t.basePhoto)releasePhoto(old);
+   }
    else t.mesh.material=new THREE.MeshBasicMaterial({map:j.tex});
-   t.photo=true;t.photoZoom=j.level;j.resolve(true);photoJob=null;
+   t.photo=true;t.photoZoom=j.level;
+   // An HD request can finish after its tile has left the detail ring.
+   if(!j.isFar&&j.level===16&&t.basePhoto&&nearBounds&&(t.x<nearBounds.x0+2||t.x>nearBounds.x0+4||t.y<nearBounds.y0+2||t.y>nearBounds.y0+4)){t.mesh.material.map=t.basePhoto;t.basePhoto=null;t.photoZoom=14;releasePhoto(j.tex);j.resolve(false);}else j.resolve(true);photoJob=null;
   }
  }catch(e){releasePhoto(j.tex);j.resolve(false);photoJob=null;geoError='GPU photo: '+e.message;}
  return true;
@@ -458,7 +489,7 @@ async function upgradePhoto(t){
       source=cv;
     }
     if(!isCurrent(t,false))return;
-    t.detail=await installPhoto(t,false,source,level)?'ready':'failed';
+    const installed=await installPhoto(t,false,source,level);t.detail=installed?'ready':(t.photoZoom===14&&nearBounds&&(t.x<nearBounds.x0+2||t.x>nearBounds.x0+4||t.y<nearBounds.y0+2||t.y>nearBounds.y0+4)?undefined:'failed');
   }catch(e){t.detail='failed';if(!t.abort.signal.aborted)geoError='HD: '+e.message;}finally{detailActive--;}
 }
 async function loadGeo(t){
@@ -497,6 +528,8 @@ function checkStaticWorld(){
   const pending=nearDirty.size+farDirty.size+meshReady.length+textureReady.length+workerBusy+workerRequests.size+(photoJob?1:0);
   const ready=!geoEnabled||(!geoSpawnPending&&near.length===49&&far.length===49&&loaded===98&&hd.every(t=>t.detail==='ready'||t.detail==='failed')&&!geoActive&&!farActive&&!detailActive&&!pending);
   if(!ready){worldStatus.textContent='STATIC WORLD: загрузка '+loaded+'/'+total+' · HD '+hd.filter(t=>t.detail==='ready').length+'/'+hd.length+' · очередь '+pending;return;}
+  // Environment is generated once, before shader/texture warmup and before VR.
+  prepareCabinEnvironment();
   // Warm up every texture, even when it is outside the initial camera frustum.
   if(!warmupQueue){const textures=new Set([...near,...far].map(t=>t.mesh.material.map).filter(Boolean));importedCockpit.traverse(m=>{if(m.isMesh)for(const mat of (Array.isArray(m.material)?m.material:[m.material]))for(const v of Object.values(mat))if(v?.isTexture)textures.add(v);});warmupQueue=[...textures];warmupIndex=0;}
   if(warmupIndex<warmupQueue.length){renderer.initTexture(warmupQueue[warmupIndex++]);worldStatus.textContent='STATIC WORLD: GPU '+warmupIndex+'/'+warmupQueue.length;return;}
@@ -507,7 +540,7 @@ function checkStaticWorld(){
   importedCockpit.traverse(m=>{if(m.isMesh)meshes.push(m);});
   const flags=meshes.map(m=>m.frustumCulled);for(const m of meshes)m.frustumCulled=false;
   try{drawStats();updateCabinSun();const requestedShadows=cabinShadows;setCabinShadows(true);updateCabinSun();renderer.compile(scene,camera);renderer.render(scene,camera);setCabinShadows(false);updateCabinSun();renderer.compile(scene,camera);renderer.render(scene,camera);setCabinShadows(requestedShadows);updateCabinSun();graphGroup.visible=true;glyphMesh.visible=false;renderer.render(scene,camera);graphGroup.visible=false;glyphMesh.visible=true;}finally{meshes.forEach((m,i)=>m.frustumCulled=flags[i]);}
-  initialWorldReady=true;worldLocked=staticWorld;warmupQueue=null;
+  initialWorldReady=true;worldLocked=staticWorld;warmupQueue=null;photoLampUntil=0;
   if(staticWorld&&landWorker){landWorker.terminate();landWorker=null;}
   reset();lastTime=null;
   const failed=near.filter(t=>t.state==='partial').length+far.filter(t=>t.state==='partial').length+hd.filter(t=>t.detail==='failed').length;
@@ -527,8 +560,11 @@ function updateGeo(x,z){
       geoTiles.set(id,{id,x:tx,y:ty,mesh,state:'queued',abort:new AbortController()});changed.push([tx,ty]);
     }
   }
-  for(const [id,t] of geoTiles)if(!need.has(id)){t.abort.abort();scene.remove(t.mesh);t.mesh.geometry.dispose();if(t.mesh.material!==geoMat){releasePhoto(t.mesh.material.map);t.mesh.material.dispose();}geoTiles.delete(id);landWorker?.postMessage({type:'drop',far:false,key:id});changed.push([t.x,t.y]);}
-  if(moved){const intersects=(t,b)=>b&&t.x*4<b.x1&&(t.x+1)*4>b.x0&&t.y*4<b.y1&&(t.y+1)*4>b.y0;for(const t of farTiles.values())if(intersects(t,oldBounds)||intersects(t,nearBounds))queueFar(t);refreshNearBorder();}
+  for(const [id,t] of geoTiles)if(!need.has(id)){t.abort.abort();scene.remove(t.mesh);t.mesh.geometry.dispose();if(t.mesh.material!==geoMat){releasePhoto(t.mesh.material.map);if(t.basePhoto&&t.basePhoto!==t.mesh.material.map)releasePhoto(t.basePhoto);t.mesh.material.dispose();}geoTiles.delete(id);landWorker?.postMessage({type:'drop',far:false,key:id});changed.push([t.x,t.y]);}
+  if(moved){
+    // Keep only the current 3x3 HD ring; downgrade immediately using the retained base image.
+    for(const t of geoTiles.values())if((Math.abs(t.x-cx)>1||Math.abs(t.y-cy)>1)&&t.basePhoto&&t.photoZoom>=16){const hd=t.mesh.material.map;t.mesh.material.map=t.basePhoto;t.basePhoto=null;t.photoZoom=14;t.detail=undefined;releasePhoto(hd);}
+    const intersects=(t,b)=>b&&t.x*4<b.x1&&(t.x+1)*4>b.x0&&t.y*4<b.y1&&(t.y+1)*4>b.y0;for(const t of farTiles.values())if(intersects(t,oldBounds)||intersects(t,nearBounds))queueFar(t);refreshNearBorder();}
   for(const [tx,ty] of changed)refreshGeoNeighbors(tx,ty);
   if(!geoSpawnPending)updateFar(cx,cy);
   const queue=[...geoTiles.values()].filter(t=>t.state==='queued').sort((a,b)=>Math.hypot(a.x-cx,a.y-cy)-Math.hypot(b.x-cx,b.y-cy));
@@ -982,7 +1018,7 @@ function plotTrace(ctx,x,y,w,h,seconds){
 }
 function exportTrace(){
  const rows=[];for(let j=Math.max(0,traceCount-traceN);j<traceCount;j++){const i=(j%traceN)*traceStride;rows.push(Array.from(trace.subarray(i,i+traceStride),v=>+v.toFixed(4)));}
- return {version:'0.10.26',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
+ return {version:'0.10.27',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
 }
 function showTraceReport(){
  const el=document.getElementById('traceReport'),cv=document.getElementById('traceGraph');if(!traceCount)return;
@@ -1019,7 +1055,7 @@ renderer.setAnimationLoop((time)=>{
   // Restore the authoritative physics state before sampling inputs or stepping.
   plane.position.copy(currentPosition);plane.quaternion.copy(currentAttitude);
   const controls=getControls();
-  if(initialWorldReady&&!geoSpawnPending&&diagMode!==5)accumulator+=dt;
+  if(initialWorldReady&&flightStarted&&!geoSpawnPending&&diagMode!==5)accumulator+=dt;
   const startPhysics=performance.now();
   while(accumulator+1e-9>=physicsDt){
     previousPosition.copy(currentPosition);previousAttitude.copy(currentAttitude);
@@ -1043,7 +1079,7 @@ renderer.setAnimationLoop((time)=>{
   }
   const startTerrain=performance.now();
   streamTimer+=dt;
-  if(!worldLocked&&(!initialWorldReady||diagMode<4||geoSpawnPending)){
+  if(!worldLocked&&(!initialWorldReady||flightStarted&&(diagMode<4||geoSpawnPending))){
     if(!geoEnabled||streamTimer>=0.12){streamTimer=0;if(!initialWorldReady)updateTerrain(0,180);else updateTerrain(plane.position.x,plane.position.z);}
     if(geoEnabled)processTerrainWork();
     if(!initialWorldReady)checkStaticWorld();
@@ -1058,7 +1094,7 @@ renderer.setAnimationLoop((time)=>{
     if(!renderer.xr.isPresenting){
     flightEl.textContent = `Скорость: ${(speed*3.6).toFixed(0)} км/ч · Газ: ${(power*100).toFixed(0)}% · AoA: ${(alpha*180/Math.PI).toFixed(1)}° · Slip: ${(beta*180/Math.PI).toFixed(1)}° · Высота над землёй: ${(plane.position.y-terrainHeight(plane.position.x,plane.position.z)).toFixed(0)} м`;
     inputEl.textContent = `Контроллеры: ${controls.controllers} · Правый: ${controls.steerX.toFixed(1)}, ${controls.steerY.toFixed(1)} · Левый: ${controls.throttle.toFixed(1)}`;
-    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.26: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
+    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.27: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
     }
   }
   if(photoBytesFrame||photoAllocFrame)photoLampUntil=performance.now()+250;
@@ -1067,8 +1103,8 @@ renderer.setAnimationLoop((time)=>{
   const traceRenderStart=performance.now();drawDiagnosticFrame();
   traceFrame(time,traceWall,rawDt*1000,tracePhys,terrainCost,traceHudCost,performance.now()-traceRenderStart,traceStepCount,traceHudUpdated);
 });
-renderer.xr.addEventListener('sessionstart', () => { if(staticWorld&&worldLocked)reset();if(noFoveation)renderer.xr.setFoveation(0);traceReset();traceHud=false;lastPanelKey='';panelEnabled=true;statsPanel.visible=true;resetRenderStats();syncRefresh(); const session=renderer.xr.getSession();session?.addEventListener('frameratechange',syncRefresh);refreshNote=''; lastTime = null; accumulator=0; previousPosition.copy(currentPosition); previousAttitude.copy(currentAttitude); hud.classList.add('hidden'); document.getElementById('reset').style.display='none'; toggleRefresh(true); });
-renderer.xr.addEventListener('sessionend', () => { showTraceReport();resetRenderStats();physicsDt=1/180; xrHz=0;refreshNote='';lastTime = null; accumulator=0; previousPosition.copy(currentPosition); previousAttitude.copy(currentAttitude); hud.classList.remove('hidden'); document.getElementById('reset').style.display=''; });
+renderer.xr.addEventListener('sessionstart', () => { if(!flightStarted||staticWorld&&worldLocked)reset();flightStarted=true;photoLampUntil=0;if(noFoveation)renderer.xr.setFoveation(0);traceReset();traceHud=false;lastPanelKey='';panelEnabled=true;statsPanel.visible=true;resetRenderStats();syncRefresh(); const session=renderer.xr.getSession();session?.addEventListener('frameratechange',syncRefresh);refreshNote=''; lastTime = null; accumulator=0; previousPosition.copy(currentPosition); previousAttitude.copy(currentAttitude); hud.classList.add('hidden'); document.getElementById('reset').style.display='none'; toggleRefresh(true); });
+renderer.xr.addEventListener('sessionend', () => { showTraceReport();flightStarted=desktopFlight;resetRenderStats();physicsDt=1/180; xrHz=0;refreshNote='';lastTime = null; accumulator=0; previousPosition.copy(currentPosition); previousAttitude.copy(currentAttitude); hud.classList.remove('hidden'); document.getElementById('reset').style.display=''; });
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
