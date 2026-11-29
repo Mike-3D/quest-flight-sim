@@ -110,3 +110,5 @@ v0.1: minimal world, cockpit, flight motion, thumbstick inputs, desktop controls
 - v0.10.18: cabin/exterior opaque mesh dynamic directional shadow map 1024² PCF, 12 m coverage following aircraft with fixed world sun direction. No terrain shadows. Left grip/L toggles shadow updates and receiving; prewarm both variants before VR. Trace adds shadow state. 72/90 Hz, pooled photo uploads and stress tests retained.
 
 - v0.10.19: switch to Cockpit_02.glb, retaining previous positioning, named-node mirroring, Exterior_01, shadows and performance settings. Original asset remains in repository.
+
+- v0.10.20: maximum supported anisotropic filtering for Cockpit_02 material textures, trilinear mip filtering for uncompressed maps. Optional ?af=off comparison and ?foveation=off for fixed foveation disabled. Terrain and framebuffer scale unchanged; texture configuration applied before warmup.
