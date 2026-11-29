@@ -122,3 +122,5 @@ v0.1: minimal world, cockpit, flight motion, thumbstick inputs, desktop controls
 - v0.10.24: load Cockpit_03.glb (3,689,428 bytes, WebP export) via existing GLTFLoader; preserve cockpit transforms, mirroring, shadows, maximum anisotropy and -0.5 base-color mip bias. No other rendering changes.
 
 - v0.10.25: independent cockpit/exterior loading, optional Draco and Meshopt decoders, visible exact model-loading error on desktop, fallback cockpit retained on failure. Binary Cockpit_03 not inspected; decoder requirements unconfirmed.
+
+- v0.10.26: inspected uploaded Cockpit_03 GLB: EXT_texture_webp required, no Draco/Meshopt, invalid texture entries 4/5/10/12 lacking image sources. GLTFLoader beforeRoot plugin strips only material references to source-less textures; valid WebP/ORM retained. Missing compass normal/AO, altimeter AO and vertical speed AO use material defaults until re-export.

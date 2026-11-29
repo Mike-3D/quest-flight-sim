@@ -604,6 +604,29 @@ function sharpenCockpit(root){
 }
 // Keep the exterior independent of the cockpit, and report exact loader failures.
 const modelLoader=new GLTFLoader();
+// Remove material references to missing image sources before GLTFLoader resolves them.
+// Keep valid WebP and packed ORM textures untouched.
+modelLoader.register(parser=>({
+ name:'RepairMissingTextureSources',
+ beforeRoot(){
+  const json=parser.json, textures=json.textures||[], images=json.images||[];
+  const bad=new Set();
+  for(let i=0;i<textures.length;i++){
+   const t=textures[i],sources=[t.source,t.extensions?.EXT_texture_webp?.source,t.extensions?.KHR_texture_basisu?.source,t.extensions?.EXT_texture_avif?.source];
+   if(!sources.some(n=>Number.isInteger(n)&&images[n]&&(images[n].uri!==undefined||images[n].bufferView!==undefined)))bad.add(i);
+  }
+  if(!bad.size)return;
+  function clean(obj){
+   if(!obj||typeof obj!=='object')return;
+   for(const key of Object.keys(obj)){
+    const v=obj[key];
+    if(/Texture$/.test(key)&&v&&bad.has(v.index)){console.warn('Skipping missing glTF texture',key,v.index);delete obj[key];}
+    else if(v&&typeof v==='object')clean(v);
+   }
+  }
+  for(const mat of json.materials||[])clean(mat);
+ }
+}));
 const modelErrors=[];
 let cockpitLoaded=false,exteriorLoaded=false;
 plane.add(importedCockpit);
@@ -959,7 +982,7 @@ function plotTrace(ctx,x,y,w,h,seconds){
 }
 function exportTrace(){
  const rows=[];for(let j=Math.max(0,traceCount-traceN);j<traceCount;j++){const i=(j%traceN)*traceStride;rows.push(Array.from(trace.subarray(i,i+traceStride),v=>+v.toFixed(4)));}
- return {version:'0.10.25',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
+ return {version:'0.10.26',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
 }
 function showTraceReport(){
  const el=document.getElementById('traceReport'),cv=document.getElementById('traceGraph');if(!traceCount)return;
@@ -1035,7 +1058,7 @@ renderer.setAnimationLoop((time)=>{
     if(!renderer.xr.isPresenting){
     flightEl.textContent = `Скорость: ${(speed*3.6).toFixed(0)} км/ч · Газ: ${(power*100).toFixed(0)}% · AoA: ${(alpha*180/Math.PI).toFixed(1)}° · Slip: ${(beta*180/Math.PI).toFixed(1)}° · Высота над землёй: ${(plane.position.y-terrainHeight(plane.position.x,plane.position.z)).toFixed(0)} м`;
     inputEl.textContent = `Контроллеры: ${controls.controllers} · Правый: ${controls.steerX.toFixed(1)}, ${controls.steerY.toFixed(1)} · Левый: ${controls.throttle.toFixed(1)}`;
-    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.25: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
+    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.26: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
     }
   }
   if(photoBytesFrame||photoAllocFrame)photoLampUntil=performance.now()+250;
