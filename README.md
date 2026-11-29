@@ -118,3 +118,5 @@ v0.1: minimal world, cockpit, flight motion, thumbstick inputs, desktop controls
 - v0.10.22: fixed cockpit base-color mip LOD bias -1, maximum supported anisotropy, trilinear mip filtering and linear magnification. Removed live LOD cycling, restoring independent trigger actions. Terrain, shadows and XR settings unchanged.
 
 - v0.10.23: reduce cockpit base-color negative mip LOD bias to -0.5 to mitigate texture shimmer; retain maximum anisotropy and trilinear filtering. No other rendering or physics changes.
+
+- v0.10.24: load Cockpit_03.glb (3,689,428 bytes, WebP export) via existing GLTFLoader; preserve cockpit transforms, mirroring, shadows, maximum anisotropy and -0.5 base-color mip bias. No other rendering changes.
