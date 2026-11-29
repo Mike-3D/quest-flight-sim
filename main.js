@@ -532,7 +532,7 @@ function checkStaticWorld(){
   const total=geoEnabled?98:0;
   const pending=nearDirty.size+farDirty.size+meshReady.length+textureReady.length+workerBusy+workerRequests.size+(photoJob?1:0);
   const ready=!geoEnabled||(!geoSpawnPending&&near.length===49&&far.length===49&&loaded===98&&hd.every(t=>t.detail==='ready'||t.detail==='failed')&&!geoActive&&!farActive&&!detailActive&&!pending);
-  if(!ready){worldStatus.textContent='STATIC WORLD: загрузка '+loaded+'/'+total+' · HD '+hd.filter(t=>t.detail==='ready').length+'/'+hd.length+' · очередь '+pending;return;}
+  if(!ready){worldStatus.textContent='Загрузка '+loaded+'/'+total+' · HD '+hd.filter(t=>t.detail==='ready').length+'/'+hd.length+' · очередь '+pending+(photoJob?' · GPU '+Math.round(100*photoJob.row/photoJob.h)+'%':'')+' · requests '+(geoActive+farActive+detailActive);return;}
   // Environment is generated once, before shader/texture warmup and before VR.
   prepareCabinEnvironment();
   // Warm up every texture, even when it is outside the initial camera frustum.
@@ -697,7 +697,7 @@ function updateInstruments(dt,controls){
  if(stick){
   // Rotate in aircraft-authored parent axes, preserving the exported neutral pose.
   stickPitch.setFromAxisAngle(stickX,THREE.MathUtils.degToRad(-controls.steerY*15));
-  stickRoll.setFromAxisAngle(stickZ,THREE.MathUtils.degToRad(-controls.steerX*15));
+  stickRoll.setFromAxisAngle(stickZ,THREE.MathUtils.degToRad(controls.steerX*15));
   stick.node.quaternion.copy(stickRoll).multiply(stickPitch).multiply(stick.q);
  }
 }
@@ -852,7 +852,7 @@ function drawStats(){
   for(let k=0;k<4;k++){const g=graphLines[k].geometry,attr=g.attributes.position;let n=0,px=0,py=0;for(let j=first;j<end;j++){const i=(j%traceN)*traceStride,x=-.135+.27*(trace[i]-begin)/6000;const v=k===0?trace[i+1]:k===1?trace[i+2]:trace[i+3]+trace[i+4]+trace[i+5]+trace[i+6],y=-.065+.13*Math.min(1,v/(3*period));if(k===3){if(trace[i+9]&2){attr.array.set([x,-.065,.001,x,.065,.001],n*3);n+=2;}}else if(j>first){attr.array.set([px,py,.001,x,y,.001],n*3);n+=2;}px=x;py=y;}g.setDrawRange(0,n);attr.needsUpdate=true;}
   lastPanelKey='';return true;
  }
- const lines=['LOD '+cockpitLod.value.toFixed(1)+' SPD '+Math.round(speed*3.6),'FPS '+Math.round(fps)+' DC '+drawCalls,'TRI '+Math.round(drawTriangles/1000)+'K '+(xrHz||'?')+'HZ '+(cabinShadows?'SH':'--'),(diagMode===0?(staticWorld?'STATIC':'DYNAMIC'):diagModes[diagMode])+' '+(stressMode===1?' U64':stressMode===2?' U256':' '+(timingMode?'SYNC':'RAW'))];
+ const lines=[(!initialWorldReady?'LOADING WORLD':!flightStarted&&!renderer.xr.isPresenting?'WAIT VR':diagMode===5?'AUTO TURN':'SPD '+Math.round(speed*3.6)+' LOD '+cockpitLod.value.toFixed(1)),'FPS '+Math.round(fps)+' DC '+drawCalls,'TRI '+Math.round(drawTriangles/1000)+'K '+(xrHz||'?')+'HZ '+(cabinShadows?'SH':'--'),(diagMode===0?(staticWorld?'STATIC':'DYNAMIC'):diagModes[diagMode])+' '+(stressMode===1?' U64':stressMode===2?' U256':' '+(timingMode?'SYNC':'RAW'))];
  const key=lines.map(l=>l.padEnd(glyphCols).slice(0,glyphCols)).join('');
  if(key===lastPanelKey)return false;lastPanelKey=key;
  for(let i=0;i<glyphCount;i++){const n=Math.max(0,glyphs.indexOf(key[i])),u=(n%16)/16,v=1-Math.floor(n/16)/4;glyphUV.set([u,v-.25,u+1/16,v-.25,u+1/16,v,u,v],i*8);}
@@ -1083,7 +1083,7 @@ function plotTrace(ctx,x,y,w,h,seconds){
 }
 function exportTrace(){
  const rows=[];for(let j=Math.max(0,traceCount-traceN);j<traceCount;j++){const i=(j%traceN)*traceStride;rows.push(Array.from(trace.subarray(i,i+traceStride),v=>+v.toFixed(4)));}
- return {version:'0.10.31',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
+ return {version:'0.10.32',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
 }
 function showTraceReport(){
  const el=document.getElementById('traceReport'),cv=document.getElementById('traceGraph');if(!traceCount)return;
@@ -1119,8 +1119,9 @@ renderer.setAnimationLoop((time)=>{
   }
   // Restore the authoritative physics state before sampling inputs or stepping.
   plane.position.copy(currentPosition);plane.quaternion.copy(currentAttitude);
+  if(renderer.xr.isPresenting)flightStarted=true;
   const controls=getControls();
-  if(initialWorldReady&&flightStarted&&!geoSpawnPending&&diagMode!==5)accumulator+=dt;
+  if(initialWorldReady&&(flightStarted||renderer.xr.isPresenting)&&!geoSpawnPending&&diagMode!==5)accumulator+=dt;
   const startPhysics=performance.now();
   while(accumulator+1e-9>=physicsDt){
     previousPosition.copy(currentPosition);previousAttitude.copy(currentAttitude);
@@ -1159,7 +1160,7 @@ renderer.setAnimationLoop((time)=>{
     if(!renderer.xr.isPresenting){
     flightEl.textContent = `Скорость: ${(speed*3.6).toFixed(0)} км/ч · Газ: ${(power*100).toFixed(0)}% · AoA: ${(alpha*180/Math.PI).toFixed(1)}° · Slip: ${(beta*180/Math.PI).toFixed(1)}° · Высота над землёй: ${(plane.position.y-terrainHeight(plane.position.x,plane.position.z)).toFixed(0)} м`;
     inputEl.textContent = `Контроллеры: ${controls.controllers} · Правый: ${controls.steerX.toFixed(1)}, ${controls.steerY.toFixed(1)} · Левый: ${controls.throttle.toFixed(1)}`;
-    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.31: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
+    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.32: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
     }
   }
   if(photoBytesFrame||photoAllocFrame)photoLampUntil=performance.now()+250;
