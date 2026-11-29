@@ -154,7 +154,9 @@ function installPhoto(t,isFar,source,level){
  return new Promise(resolve=>{textureReady.push({t,isFar,source,level,resolve});});
 }
 // Reusable GPU allocations. Source pixels are staged into a non-rendered DataTexture.
-const photoPools=new Map(),photoSpareTargets=new Map([[256,32],[1024,2]]);
+const hdZoom=new URLSearchParams(location.search).get('hd')==='16'?16:17;
+const hdSize=256*2**(hdZoom-14);
+const photoPools=new Map(),photoSpareTargets=new Map([[256,32],[hdSize,2]]);
 const photoChunkBytes=64*1024;
 let photoJob=null,photoBytesFrame=0,photoAllocFrame=0,photoLampUntil=0,photoMipFrame=0;
 let stressMode=Number(new URLSearchParams(location.search).get('upload')||0)===1?1:0,stressHeld=false,stressRow=0,stressIndex=0,stressBytesFrame=0,stressTextures=[];
@@ -203,12 +205,12 @@ function processPhoto(){
   if(j.row===j.h){
    const t=j.t;
    if(t.mesh.material!==geoMat){const old=t.mesh.material.map;t.mesh.material.map=j.tex;
-    if(!j.isFar&&j.level===16&&old?.image?.width===256)t.basePhoto=old;else if(old!==t.basePhoto)releasePhoto(old);
+    if(!j.isFar&&j.level===hdZoom&&old?.image?.width===256)t.basePhoto=old;else if(old!==t.basePhoto)releasePhoto(old);
    }
    else t.mesh.material=new THREE.MeshBasicMaterial({map:j.tex});
    t.photo=true;t.photoZoom=j.level;
    // An HD request can finish after its tile has left the detail ring.
-   if(!j.isFar&&j.level===16&&t.basePhoto&&nearBounds&&(t.x<nearBounds.x0+2||t.x>nearBounds.x0+4||t.y<nearBounds.y0+2||t.y>nearBounds.y0+4)){t.mesh.material.map=t.basePhoto;t.basePhoto=null;t.photoZoom=14;releasePhoto(j.tex);j.resolve(false);}else j.resolve(true);photoJob=null;
+   if(!j.isFar&&j.level===hdZoom&&t.basePhoto&&nearBounds&&(t.x<nearBounds.x0+2||t.x>nearBounds.x0+4||t.y<nearBounds.y0+2||t.y>nearBounds.y0+4)){t.mesh.material.map=t.basePhoto;t.basePhoto=null;t.photoZoom=14;releasePhoto(j.tex);j.resolve(false);}else j.resolve(true);photoJob=null;
   }
  }catch(e){releasePhoto(j.tex);j.resolve(false);photoJob=null;geoError='GPU photo: '+e.message;}
  return true;
@@ -482,7 +484,7 @@ function geoSummary(){
 }
 async function upgradePhoto(t){
   detailActive++;t.detail='loading';
-  const level=t.targetZoom||16, factor=2**(level-14);
+  const level=t.targetZoom||hdZoom, factor=2**(level-14);
   try{
     let source;
     if(landWorker)source=await workerCall({type:'photo',level,factor,x:t.x,y:t.y,key:geoKey},[],t.abort.signal);
@@ -566,13 +568,13 @@ function updateGeo(x,z){
   for(const [id,t] of geoTiles)if(!need.has(id)){t.abort.abort();scene.remove(t.mesh);t.mesh.geometry.dispose();if(t.mesh.material!==geoMat){releasePhoto(t.mesh.material.map);if(t.basePhoto&&t.basePhoto!==t.mesh.material.map)releasePhoto(t.basePhoto);t.mesh.material.dispose();}geoTiles.delete(id);landWorker?.postMessage({type:'drop',far:false,key:id});changed.push([t.x,t.y]);}
   if(moved){
     // Keep only the current 3x3 HD ring; downgrade immediately using the retained base image.
-    for(const t of geoTiles.values())if((Math.abs(t.x-cx)>1||Math.abs(t.y-cy)>1)&&t.basePhoto&&t.photoZoom>=16){const hd=t.mesh.material.map;t.mesh.material.map=t.basePhoto;t.basePhoto=null;t.photoZoom=14;t.detail=undefined;releasePhoto(hd);}
+    for(const t of geoTiles.values())if((Math.abs(t.x-cx)>1||Math.abs(t.y-cy)>1)&&t.basePhoto&&t.photoZoom>=hdZoom){const hd=t.mesh.material.map;t.mesh.material.map=t.basePhoto;t.basePhoto=null;t.photoZoom=14;t.detail=undefined;releasePhoto(hd);}
     const intersects=(t,b)=>b&&t.x*4<b.x1&&(t.x+1)*4>b.x0&&t.y*4<b.y1&&(t.y+1)*4>b.y0;for(const t of farTiles.values())if(intersects(t,oldBounds)||intersects(t,nearBounds))queueFar(t);refreshNearBorder();}
   for(const [tx,ty] of changed)refreshGeoNeighbors(tx,ty);
   if(!geoSpawnPending)updateFar(cx,cy);
   const queue=[...geoTiles.values()].filter(t=>t.state==='queued').sort((a,b)=>Math.hypot(a.x-cx,a.y-cy)-Math.hypot(b.x-cx,b.y-cy));
   while(geoActive<3&&queue.length)loadGeo(queue.shift());
-  if(detailActive<1){const near=[...geoTiles.values()].filter(t=>t.photo&&t.detail!=='failed'&&t.detail!=='loading'&&Math.abs(t.x-cx)<=1&&Math.abs(t.y-cy)<=1&&t.photoZoom<16).sort((a,b)=>Math.hypot(a.x-cx,a.y-cy)-Math.hypot(b.x-cx,b.y-cy));if(near.length){const t=near[0];t.targetZoom=16;upgradePhoto(t);}}
+  if(detailActive<1){const near=[...geoTiles.values()].filter(t=>t.photo&&t.detail!=='failed'&&t.detail!=='loading'&&Math.abs(t.x-cx)<=1&&Math.abs(t.y-cy)<=1&&t.photoZoom<hdZoom).sort((a,b)=>Math.hypot(a.x-cx,a.y-cy)-Math.hypot(b.x-cx,b.y-cy));if(near.length){const t=near[0];t.targetZoom=hdZoom;upgradePhoto(t);}}
 }
 if(geoEnabled)updateGeo(0,180);else updateTerrain(0,180);
 // Small grass airstrip in the flat starting valley.
@@ -658,7 +660,7 @@ function updateSpeedNeedle(){
  speedNeedle.quaternion.copy(needleZero).multiply(needleSpin);
 }
 // Instrument transforms calibrated from Cockpit_03 GLB node orientations and dial artwork.
-const instrumentNames=['Cylinder006','AltitudeNeedle','I_alt_arrow_10K','I_vert_speed','Throttle','Cylinder011'];
+const instrumentNames=['Cylinder006','AltitudeNeedle','I_alt_arrow_10K','I_vert_speed','Throttle','Cylinder011','Stick'];
 const instruments=new Map();
 const instrumentSpin=new THREE.Quaternion(),instrumentAxis=new THREE.Vector3(0,0,1);
 let indicatedRPM=2000+(5500-2000)*.34,indicatedVSI=0;
@@ -674,7 +676,9 @@ function rotateInstrument(name,degrees){
  instrumentSpin.setFromAxisAngle(instrumentAxis,THREE.MathUtils.degToRad(degrees));
  a.node.quaternion.copy(a.q).multiply(instrumentSpin);
 }
-function updateInstruments(dt){
+const stickPitch=new THREE.Quaternion(),stickRoll=new THREE.Quaternion();
+const stickX=new THREE.Vector3(1,0,0),stickZ=new THREE.Vector3(0,0,1);
+function updateInstruments(dt,controls){
  // Engine currently models shaft power, not crankshaft dynamics. Approximate RPM.
  indicatedRPM=THREE.MathUtils.damp(indicatedRPM,2000+3500*power,4,dt);
  indicatedVSI=THREE.MathUtils.damp(indicatedVSI,velocity.y*196.850394,2,dt);
@@ -687,7 +691,14 @@ function updateInstruments(dt){
  // Both original node translations share the authored aircraft +Z forward direction.
  // The throttle is a push/pull control; idle positions and rotations are preserved.
  for(const name of ['Throttle','Cylinder011']){
-  const a=instruments.get(name);if(a){a.node.position.copy(a.p);a.node.position.z+=.045*power;}
+  const a=instruments.get(name);if(a){a.node.position.copy(a.p);a.node.position.z+=.065*power;}
+ }
+ const stick=instruments.get('Stick');
+ if(stick){
+  // Rotate in aircraft-authored parent axes, preserving the exported neutral pose.
+  stickPitch.setFromAxisAngle(stickX,THREE.MathUtils.degToRad(-controls.steerY*15));
+  stickRoll.setFromAxisAngle(stickZ,THREE.MathUtils.degToRad(-controls.steerX*15));
+  stick.node.quaternion.copy(stickRoll).multiply(stickPitch).multiply(stick.q);
  }
 }
 const modelLoader=new GLTFLoader();
@@ -1072,7 +1083,7 @@ function plotTrace(ctx,x,y,w,h,seconds){
 }
 function exportTrace(){
  const rows=[];for(let j=Math.max(0,traceCount-traceN);j<traceCount;j++){const i=(j%traceN)*traceStride;rows.push(Array.from(trace.subarray(i,i+traceStride),v=>+v.toFixed(4)));}
- return {version:'0.10.30',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
+ return {version:'0.10.31',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
 }
 function showTraceReport(){
  const el=document.getElementById('traceReport'),cv=document.getElementById('traceGraph');if(!traceCount)return;
@@ -1148,13 +1159,13 @@ renderer.setAnimationLoop((time)=>{
     if(!renderer.xr.isPresenting){
     flightEl.textContent = `Скорость: ${(speed*3.6).toFixed(0)} км/ч · Газ: ${(power*100).toFixed(0)}% · AoA: ${(alpha*180/Math.PI).toFixed(1)}° · Slip: ${(beta*180/Math.PI).toFixed(1)}° · Высота над землёй: ${(plane.position.y-terrainHeight(plane.position.x,plane.position.z)).toFixed(0)} м`;
     inputEl.textContent = `Контроллеры: ${controls.controllers} · Правый: ${controls.steerX.toFixed(1)}, ${controls.steerY.toFixed(1)} · Левый: ${controls.throttle.toFixed(1)}`;
-    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.30: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
+    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.31: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
     }
   }
   if(photoBytesFrame||photoAllocFrame)photoLampUntil=performance.now()+250;
   uploadLampMat.color.setHex((photoJob||performance.now()<photoLampUntil)?0xff3030:0x36df69);
   updateSpeedNeedle();
-  updateInstruments(dt);
+  updateInstruments(dt,controls);
   updateCabinSun();
   const traceRenderStart=performance.now();drawDiagnosticFrame();
   traceFrame(time,traceWall,rawDt*1000,tracePhys,terrainCost,traceHudCost,performance.now()-traceRenderStart,traceStepCount,traceHudUpdated);
