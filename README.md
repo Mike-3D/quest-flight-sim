@@ -112,3 +112,5 @@ v0.1: minimal world, cockpit, flight motion, thumbstick inputs, desktop controls
 - v0.10.19: switch to Cockpit_02.glb, retaining previous positioning, named-node mirroring, Exterior_01, shadows and performance settings. Original asset remains in repository.
 
 - v0.10.20: maximum supported anisotropic filtering for Cockpit_02 material textures, trilinear mip filtering for uncompressed maps. Optional ?af=off comparison and ?foveation=off for fixed foveation disabled. Terrain and framebuffer scale unchanged; texture configuration applied before warmup.
+
+- v0.10.21: adjustable negative cockpit base-color mip LOD bias via shared shader uniform (no texture reupload or shader recompilation on adjustment). Both triggers together / K cycle 0, -.5, -1, -1.5, -2, -3, -4; default -1, optional ?lod=0 etc. HUD and trace show bias. Other maps, terrain and foveation unchanged.
