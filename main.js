@@ -21,7 +21,7 @@ const noFoveation=new URLSearchParams(location.search).get('foveation')==='off';
 if(noFoveation)renderer.xr.setFoveation(0);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 document.body.appendChild(renderer.domElement);
-const vrButton=VRButton.createButton(renderer,{optionalFeatures:['local-floor','bounded-floor']});
+const vrButton=VRButton.createButton(renderer,{optionalFeatures:['local-floor','bounded-floor','hand-tracking']});
 document.body.appendChild(vrButton);
 
 scene.add(new THREE.HemisphereLight(0xd8edff, 0x637849, 2.1));
@@ -544,7 +544,7 @@ function checkStaticWorld(){
   const meshes=geoEnabled?[...near,...far].map(t=>t.mesh):[...chunks.values()];
   importedCockpit.traverse(m=>{if(m.isMesh)meshes.push(m);});
   const flags=meshes.map(m=>m.frustumCulled);for(const m of meshes)m.frustumCulled=false;
-  try{drawStats();updateCabinSun();const requestedShadows=cabinShadows;setCabinShadows(true);updateCabinSun();renderer.compile(scene,camera);renderer.render(scene,camera);setCabinShadows(false);updateCabinSun();renderer.compile(scene,camera);renderer.render(scene,camera);setCabinShadows(requestedShadows);updateCabinSun();graphGroup.visible=true;glyphMesh.visible=false;renderer.render(scene,camera);graphGroup.visible=false;glyphMesh.visible=true;}finally{meshes.forEach((m,i)=>m.frustumCulled=flags[i]);}
+  try{for(const h of handStates){h.root.visible=handsEnabled;h.glove.visible=true;h.tracked.visible=true;}drawStats();updateCabinSun();const requestedShadows=cabinShadows;setCabinShadows(true);updateCabinSun();renderer.compile(scene,camera);renderer.render(scene,camera);setCabinShadows(false);updateCabinSun();renderer.compile(scene,camera);renderer.render(scene,camera);setCabinShadows(requestedShadows);updateCabinSun();graphGroup.visible=true;glyphMesh.visible=false;renderer.render(scene,camera);graphGroup.visible=false;glyphMesh.visible=true;}finally{meshes.forEach((m,i)=>m.frustumCulled=flags[i]);for(const h of handStates)h.root.visible=false;}
   initialWorldReady=true;worldLocked=staticWorld;warmupQueue=null;photoLampUntil=0;
   if(staticWorld&&landWorker){landWorker.terminate();landWorker=null;}
   reset();lastTime=null;
@@ -820,6 +820,84 @@ cameraRig.position.set(0, 0.9, 0.25);
 cameraRig.add(camera);
 camera.position.set(0, 0, 0);
 camera.rotation.set(0, 0, 0);
+// Lightweight procedural gloves, no external textures or per-frame allocations.
+// All poses are in the same XR reference space as the aircraft-mounted camera.
+const handsEnabled=new URLSearchParams(location.search).get('hands')!=='off';
+const handMat=new THREE.MeshLambertMaterial({color:0x393c42});
+const palmGeo=new THREE.SphereGeometry(1,12,8);
+const jointGeo=new THREE.SphereGeometry(1,8,6);
+const segmentGeo=new THREE.CylinderGeometry(1,1,1,8,1);
+const handUp=new THREE.Vector3(0,1,0);
+const handDelta=new THREE.Vector3();
+const handStates=[];
+const fingerNames=['thumb','index-finger','middle-finger','ring-finger','pinky-finger'];
+const jointNames=['wrist',...fingerNames.flatMap((f,i)=>i===0?[f+'-metacarpal',f+'-phalanx-proximal',f+'-phalanx-distal',f+'-tip']:[f+'-metacarpal',f+'-phalanx-proximal',f+'-phalanx-intermediate',f+'-phalanx-distal',f+'-tip'])];
+function makeHandMesh(geo,parent){const m=new THREE.Mesh(geo,handMat);m.frustumCulled=false;parent.add(m);return m;}
+function makeControllerGlove(side){
+ const g=new THREE.Group(),s=side==='left'?-1:1;
+ const palm=makeHandMesh(palmGeo,g);palm.scale.set(.038,.048,.023);palm.position.set(0,-.012,.015);
+ for(let i=0;i<4;i++){
+  const x=s*(i-1.5)*.018;
+  const f=makeHandMesh(palmGeo,g);f.scale.set(.009,.027,.012);f.position.set(x,-.018,-.022);f.rotation.x=.65;
+ }
+ const thumb=makeHandMesh(palmGeo,g);thumb.scale.set(.012,.025,.012);thumb.position.set(s*.036,.012,-.005);thumb.rotation.z=-s*.55;
+ return g;
+}
+for(const side of ['left','right']){
+ const root=new THREE.Group();root.visible=false;cameraRig.add(root);
+ const glove=makeControllerGlove(side);root.add(glove);
+ const tracked=new THREE.Group();root.add(tracked);
+ const joints=new Map(jointNames.map(name=>[name,makeHandMesh(jointGeo,tracked)]));
+ const links=[];
+ for(const f of fingerNames){
+  const names=jointNames.filter(n=>n.startsWith(f+'-'));
+  let prev='wrist';for(const name of names){links.push({a:prev,b:name,mesh:makeHandMesh(segmentGeo,tracked)});prev=name;}
+ }
+ const palm=makeHandMesh(palmGeo,tracked);
+ const positions=new Map(jointNames.map(name=>[name,new THREE.Vector3()]));
+ const valid=new Set();
+ handStates.push({side,root,glove,tracked,joints,links,palm,positions,valid});
+}
+function updateVirtualHands(frame){
+ const session=renderer.xr.getSession(),space=renderer.xr.getReferenceSpace();
+ for(const h of handStates){
+  h.root.visible=false;
+  if(!handsEnabled||!frame||!session||!space||diagMode>=4)continue;
+  let src=null;
+  for(const input of session.inputSources)if(input.handedness===h.side&&(input.hand||input.gripSpace)){src=input;if(input.hand)break;}
+  if(!src)continue;
+  if(src.hand&&frame.getJointPose){
+   h.root.position.set(0,0,0);h.root.quaternion.identity();h.glove.visible=false;h.tracked.visible=true;h.valid.clear();
+   for(const [name,m] of h.joints){
+    const joint=src.hand.get(name),pose=joint?frame.getJointPose(joint,space):null;
+    m.visible=!!pose;if(!pose)continue;
+    const p=pose.transform.position;h.positions.get(name).set(p.x,p.y,p.z);m.position.copy(h.positions.get(name));
+    m.scale.setScalar(Math.max(.006,pose.radius||.008));h.valid.add(name);
+   }
+   for(const link of h.links){
+    const m=link.mesh;m.visible=h.valid.has(link.a)&&h.valid.has(link.b);if(!m.visible)continue;
+    const a=h.positions.get(link.a),b=h.positions.get(link.b);handDelta.subVectors(b,a);
+    const len=handDelta.length();if(len<.0001){m.visible=false;continue;}
+    m.position.copy(a).addScaledVector(handDelta,.5);m.quaternion.setFromUnitVectors(handUp,handDelta.multiplyScalar(1/len));m.scale.set(.008,len,.008);
+   }
+   h.palm.visible=h.valid.has('wrist')&&h.valid.has('middle-finger-metacarpal')&&h.valid.has('middle-finger-phalanx-proximal');
+   if(h.palm.visible){
+    const a=h.positions.get('wrist'),b=h.positions.get('middle-finger-phalanx-proximal');
+    handDelta.subVectors(b,a);const len=handDelta.length();
+    h.palm.position.copy(a).addScaledVector(handDelta,.5);
+    if(len>.0001)h.palm.quaternion.setFromUnitVectors(handUp,handDelta.multiplyScalar(1/len));
+    h.palm.scale.set(.032,Math.max(.025,len*.56),.014);
+   }
+   h.root.visible=h.valid.has('wrist');
+  }else if(src.gripSpace){
+   const pose=frame.getPose(src.gripSpace,space);if(!pose)continue;
+   const p=pose.transform.position,q=pose.transform.orientation;
+   h.root.position.set(p.x,p.y,p.z);h.root.quaternion.set(q.x,q.y,q.z,q.w);
+   h.glove.visible=true;h.tracked.visible=false;h.root.visible=true;
+  }
+ }
+}
+
  // Aircraft-fixed diagnostic display, independent of headset orientation.
 // Immutable glyph atlas: no canvas drawing or texture uploads during flight.
 const glyphs=' 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ.-+%/?';
@@ -1083,7 +1161,7 @@ function plotTrace(ctx,x,y,w,h,seconds){
 }
 function exportTrace(){
  const rows=[];for(let j=Math.max(0,traceCount-traceN);j<traceCount;j++){const i=(j%traceN)*traceStride;rows.push(Array.from(trace.subarray(i,i+traceStride),v=>+v.toFixed(4)));}
- return {version:'0.10.32',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
+ return {version:'0.10.33',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
 }
 function showTraceReport(){
  const el=document.getElementById('traceReport'),cv=document.getElementById('traceGraph');if(!traceCount)return;
@@ -1095,7 +1173,7 @@ document.getElementById('traceDownload').onclick=()=>{const url=URL.createObject
 
 let lastTime=null,hudTimer=0;
 let physicsDt=1/180; // Two fixed physics substeps per nominal 90 Hz XR frame.
-renderer.setAnimationLoop((time)=>{
+renderer.setAnimationLoop((time,frame)=>{
   photoBytesFrame=photoAllocFrame=photoMipFrame=stressBytesFrame=0;
   const traceWall=performance.now();let traceHudCost=0,traceHudUpdated=false,traceStepCount=0;
   const rawDt=lastTime===null?0:Math.max(0,(time-lastTime)/1000);
@@ -1160,13 +1238,14 @@ renderer.setAnimationLoop((time)=>{
     if(!renderer.xr.isPresenting){
     flightEl.textContent = `Скорость: ${(speed*3.6).toFixed(0)} км/ч · Газ: ${(power*100).toFixed(0)}% · AoA: ${(alpha*180/Math.PI).toFixed(1)}° · Slip: ${(beta*180/Math.PI).toFixed(1)}° · Высота над землёй: ${(plane.position.y-terrainHeight(plane.position.x,plane.position.z)).toFixed(0)} м`;
     inputEl.textContent = `Контроллеры: ${controls.controllers} · Правый: ${controls.steerX.toFixed(1)}, ${controls.steerY.toFixed(1)} · Левый: ${controls.throttle.toFixed(1)}`;
-    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.32: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
+    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.33: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
     }
   }
   if(photoBytesFrame||photoAllocFrame)photoLampUntil=performance.now()+250;
   uploadLampMat.color.setHex((photoJob||performance.now()<photoLampUntil)?0xff3030:0x36df69);
   updateSpeedNeedle();
   updateInstruments(dt,controls);
+  updateVirtualHands(frame);
   updateCabinSun();
   const traceRenderStart=performance.now();drawDiagnosticFrame();
   traceFrame(time,traceWall,rawDt*1000,tracePhys,terrainCost,traceHudCost,performance.now()-traceRenderStart,traceStepCount,traceHudUpdated);

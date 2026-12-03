@@ -136,3 +136,5 @@ v0.1: minimal world, cockpit, flight motion, thumbstick inputs, desktop controls
 - v0.10.31: throttle travel increased 45 to 65 mm, Stick animated in authored parent axes from roll/pitch controls (estimated ±15°), near 3×3 HD imagery increased from z16/1024² to z17/2048² with matching preallocated pool, 64 KiB/frame transfers retained. ?hd=16 restores previous imagery. Stick pivot and signs require VR verification.
 
 - v0.10.32: reverse visual Stick roll, preserve pitch and physics. XR presenting state also starts flight independent of sessionstart event. HUD distinguishes LOADING WORLD / WAIT VR / AUTO TURN; preload status shows GPU stripe progress and outstanding requests. Desktop flight remains opt-in ?desktop=1. Actual freeze cause unconfirmed.
+
+- v0.10.33: optional WebXR hand-tracking; procedural controller gloves and tracked joint/segment hands in cameraRig reference space, no external assets or texture updates. Prewarm geometry before VR, hide absent poses and diagnostic minimal modes. ?hands=off disables visuals. Existing flight controls unchanged; optical hand tracking is visual only.
