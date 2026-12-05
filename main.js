@@ -544,7 +544,7 @@ function checkStaticWorld(){
   const meshes=geoEnabled?[...near,...far].map(t=>t.mesh):[...chunks.values()];
   importedCockpit.traverse(m=>{if(m.isMesh)meshes.push(m);});
   const flags=meshes.map(m=>m.frustumCulled);for(const m of meshes)m.frustumCulled=false;
-  try{for(const h of handStates){h.root.visible=handsEnabled;h.glove.visible=true;h.tracked.visible=true;if(h.skin)h.skin.visible=true;}for(const g of grabs)g.indicator.visible=true;drawStats();updateCabinSun();const requestedShadows=cabinShadows;setCabinShadows(true);updateCabinSun();renderer.compile(scene,camera);renderer.render(scene,camera);setCabinShadows(false);updateCabinSun();renderer.compile(scene,camera);renderer.render(scene,camera);setCabinShadows(requestedShadows);updateCabinSun();graphGroup.visible=true;glyphMesh.visible=false;renderer.render(scene,camera);graphGroup.visible=false;glyphMesh.visible=true;}finally{meshes.forEach((m,i)=>m.frustumCulled=flags[i]);for(const h of handStates)h.root.visible=false;for(const g of grabs)g.indicator.visible=false;}
+  try{for(const h of handStates){h.root.visible=handsEnabled;h.glove.visible=true;h.tracked.visible=true;if(h.skin)h.skin.visible=true;}for(const g of grabs)g.indicator.visible=true;seatMarker.visible=true;drawStats();updateCabinSun();const requestedShadows=cabinShadows;setCabinShadows(true);updateCabinSun();renderer.compile(scene,camera);renderer.render(scene,camera);setCabinShadows(false);updateCabinSun();renderer.compile(scene,camera);renderer.render(scene,camera);setCabinShadows(requestedShadows);updateCabinSun();graphGroup.visible=true;glyphMesh.visible=false;renderer.render(scene,camera);graphGroup.visible=false;glyphMesh.visible=true;}finally{meshes.forEach((m,i)=>m.frustumCulled=flags[i]);for(const h of handStates)h.root.visible=false;for(const g of grabs)g.indicator.visible=false;seatMarker.visible=false;}
   initialWorldReady=true;worldLocked=staticWorld;warmupQueue=null;photoLampUntil=0;
   if(staticWorld&&landWorker){landWorker.terminate();landWorker=null;}
   reset();lastTime=null;
@@ -678,9 +678,63 @@ function makeGrab(side,names){
 }
 const stickGrab=makeGrab('left',['Stick']),throttleGrab=makeGrab('right',['Throttle','Cylinder011']);
 const grabs=[stickGrab,throttleGrab];
+// Aircraft-local seat adjustment handle; never parent it to the moving XR rig.
+const seatDefault=new THREE.Vector3(0,.9,.25);
+const seatMarkerMat=new THREE.MeshBasicMaterial({color:0x62b7ff,transparent:true,opacity:.8,depthWrite:false});
+const seatMarker=new THREE.Mesh(new THREE.SphereGeometry(.017,12,8),seatMarkerMat);
+seatMarker.position.set(0,.79,-.28);seatMarker.visible=false;seatMarker.frustumCulled=false;
+plane.add(seatMarker);
+let seatSide=null,seatArmed={left:false,right:false};
+const seatPinch=new THREE.Vector3(),seatWorld=new THREE.Vector3(),seatAnchor=new THREE.Vector3();
+const seatStartQ=new THREE.Quaternion(),seatCurrentQ=new THREE.Quaternion(),seatDeltaQ=new THREE.Quaternion();
+const seatEuler=new THREE.Euler(0,0,0,'YXZ');
+const seatY=new THREE.Vector3(0,1,0),seatOffset=new THREE.Vector3(),seatNext=new THREE.Vector3();
+let seatStartYaw=0;
+function releaseSeat(){seatSide=null;seatArmed.left=seatArmed.right=false;seatMarker.visible=false;}
+function updateSeatGrip(frame,space,left,right){
+ seatMarker.visible=!!(left||right);seatMarkerMat.color.setHex(0x62b7ff);
+ if(!seatMarker.visible){releaseSeat();return false;}
+ // Keep seat and flight-control grabs mutually exclusive while adjusting.
+ if(grabs.some(g=>g.grabbed)){seatArmed.left=seatArmed.right=false;return false;}
+ seatAnchor.copy(seatMarker.position);
+ for(const side of ['left','right']){
+  if(seatSide&&seatSide!==side)continue;
+  const src=side==='left'?left:right;
+  if(!src){seatArmed[side]=false;if(seatSide===side)seatSide=null;continue;}
+  const hand=src.hand;
+  const wrist=hand.get('wrist'),pose=wrist?frame.getJointPose(wrist,space):null;
+  if(!pose||!sampleJoint(frame,space,hand,'thumb-tip',gripThumb)||!sampleJoint(frame,space,hand,'index-finger-tip',gripIndex)){
+   seatArmed[side]=false;if(seatSide===side)seatSide=null;continue;
+  }
+  const pinch=gripThumb.distanceTo(gripIndex);
+  seatPinch.copy(gripThumb).lerp(gripIndex,.5);
+  seatWorld.copy(seatPinch).applyQuaternion(cameraRig.quaternion).add(cameraRig.position);
+  const near=seatWorld.distanceTo(seatAnchor)<.085;
+  if(pinch>.045){seatArmed[side]=true;if(seatSide===side)seatSide=null;}
+  if(near&&!seatSide)seatMarkerMat.color.setHex(0xffd24d);
+  const q=pose.transform.orientation;seatCurrentQ.set(q.x,q.y,q.z,q.w);
+  if(!seatSide&&near&&seatArmed[side]&&pinch<.028){
+   seatSide=side;seatArmed[side]=false;seatStartQ.copy(seatCurrentQ);
+   seatStartYaw=cameraRig.rotation.y;seatOffset.copy(seatWorld);
+  }
+  if(seatSide===side){
+   // Inverse hand motion keeps the initial pinch point fixed in aircraft space.
+   seatDeltaQ.copy(seatStartQ).invert();seatDeltaQ.premultiply(seatCurrentQ);
+   seatEuler.setFromQuaternion(seatDeltaQ,'YXZ');
+   const yaw=THREE.MathUtils.clamp(seatStartYaw-seatEuler.y,-Math.PI/4,Math.PI/4);
+   cameraRig.quaternion.setFromAxisAngle(seatY,yaw);
+   seatNext.copy(seatPinch).applyQuaternion(cameraRig.quaternion).negate().add(seatOffset);
+   cameraRig.position.set(THREE.MathUtils.clamp(seatNext.x,-.35,.35),THREE.MathUtils.clamp(seatNext.y,.65,1.15),THREE.MathUtils.clamp(seatNext.z,-.05,.60));
+   cameraRig.updateMatrixWorld(true);seatMarkerMat.color.setHex(0x34e67b);
+   for(const g of grabs){g.armed=false;g.indicator.visible=false;}
+   return true;
+  }
+ }
+ return false;
+}
 function releaseStick(){
  for(const g of grabs){g.grabbed=false;g.armed=false;g.selected=null;g.indicator.visible=false;}
- handGrabbed=false;filteredRoll=filteredPitch=0;
+ releaseSeat();handGrabbed=false;filteredRoll=filteredPitch=0;
 }
 function sampleJoint(frame,space,hand,name,out){
  const joint=hand.get(name),pose=joint?frame.getJointPose(joint,space):null;
@@ -695,8 +749,9 @@ function handStickControls(frame,controls){
  handTrackingAvailable=!!(left||right);inputMode=handTrackingAvailable?'hands':'controllers';
  if(left){controls.steerX=0;controls.steerY=0;}
  if(right)controls.throttle=0;
- if(!frame||!space||!frame.getJointPose||!handsEnabled||diagMode>=4){for(const g of grabs){g.grabbed=false;g.armed=false;g.indicator.visible=false;}handGrabbed=false;return;}
+ if(!frame||!space||!frame.getJointPose||!handsEnabled||diagMode>=4){for(const g of grabs){g.grabbed=false;g.armed=false;g.indicator.visible=false;}releaseSeat();handGrabbed=false;return;}
  if(handTrackingAvailable)plane.updateMatrixWorld(true);
+ if(updateSeatGrip(frame,space,left,right)){handGrabbed=false;return;}
  for(const g of grabs){
   g.indicator.visible=false;
   const src=g.side==='left'?left:right;
@@ -728,8 +783,9 @@ function handStickControls(frame,controls){
   }
   if(g.grabbed){
    if(g===stickGrab){
-    controls.steerX=clampHand((grabPoint.x-g.start.x)/.105);
-    controls.steerY=clampHand((grabPoint.z-g.start.z)/.105);
+    throttleAxis.subVectors(grabPoint,g.start).applyQuaternion(cameraRig.quaternion);
+    controls.steerX=clampHand(throttleAxis.x/.105);
+    controls.steerY=clampHand(throttleAxis.z/.105);
    }else{
     throttleAxis.subVectors(grabPoint,g.start);
     controls.powerTarget=THREE.MathUtils.clamp(g.startPower+throttleAxis.dot(g.axis)/.09,0,1);
@@ -901,7 +957,7 @@ reset();
 // In VR the headset's pose remains controlled by WebXR.
 const cameraRig = new THREE.Group();
 plane.add(cameraRig);
-cameraRig.position.set(0, 0.9, 0.25);
+cameraRig.position.copy(seatDefault);
 cameraRig.add(camera);
 for(const g of grabs)cameraRig.add(g.indicator);
 camera.position.set(0, 0, 0);
@@ -1042,7 +1098,7 @@ function drawStats(){
   for(let k=0;k<4;k++){const g=graphLines[k].geometry,attr=g.attributes.position;let n=0,px=0,py=0;for(let j=first;j<end;j++){const i=(j%traceN)*traceStride,x=-.135+.27*(trace[i]-begin)/6000;const v=k===0?trace[i+1]:k===1?trace[i+2]:trace[i+3]+trace[i+4]+trace[i+5]+trace[i+6],y=-.065+.13*Math.min(1,v/(3*period));if(k===3){if(trace[i+9]&2){attr.array.set([x,-.065,.001,x,.065,.001],n*3);n+=2;}}else if(j>first){attr.array.set([px,py,.001,x,y,.001],n*3);n+=2;}px=x;py=y;}g.setDrawRange(0,n);attr.needsUpdate=true;}
   lastPanelKey='';return true;
  }
- const lines=[(!initialWorldReady?'LOADING WORLD':!flightStarted&&!renderer.xr.isPresenting?'WAIT VR':diagMode===5?'AUTO TURN':'SPD '+Math.round(speed*3.6)+' LOD '+cockpitLod.value.toFixed(1)),'FPS '+Math.round(fps)+' DC '+drawCalls,'TRI '+Math.round(drawTriangles/1000)+'K '+(xrHz||'?')+'HZ '+(cabinShadows?'SH':'--'),(diagMode===0?(inputMode==='hands'?(stickGrab.grabbed&&throttleGrab.grabbed?'STICK GAS':stickGrab.grabbed?'STICK GRAB':throttleGrab.grabbed?'GAS GRAB':'HAND READY'):'CONTROLLERS'):diagModes[diagMode])+' '+(stressMode===1?'U64':stressMode===2?'U256':(timingMode?'SYNC':'RAW'))];
+ const lines=[(!initialWorldReady?'LOADING WORLD':!flightStarted&&!renderer.xr.isPresenting?'WAIT VR':diagMode===5?'AUTO TURN':'SPD '+Math.round(speed*3.6)+' LOD '+cockpitLod.value.toFixed(1)),'FPS '+Math.round(fps)+' DC '+drawCalls,'TRI '+Math.round(drawTriangles/1000)+'K '+(xrHz||'?')+'HZ '+(cabinShadows?'SH':'--'),(diagMode===0?(inputMode==='hands'?(seatSide?'SEAT GRAB':stickGrab.grabbed&&throttleGrab.grabbed?'STICK GAS':stickGrab.grabbed?'STICK GRAB':throttleGrab.grabbed?'GAS GRAB':'HAND READY'):'CONTROLLERS'):diagModes[diagMode])+' '+(stressMode===1?'U64':stressMode===2?'U256':(timingMode?'SYNC':'RAW'))];
  const key=lines.map(l=>l.padEnd(glyphCols).slice(0,glyphCols)).join('');
  if(key===lastPanelKey)return false;lastPanelKey=key;
  for(let i=0;i<glyphCount;i++){const n=Math.max(0,glyphs.indexOf(key[i])),u=(n%16)/16,v=1-Math.floor(n/16)/4;glyphUV.set([u,v-.25,u+1/16,v-.25,u+1/16,v,u,v],i*8);}
@@ -1276,7 +1332,7 @@ function plotTrace(ctx,x,y,w,h,seconds){
 }
 function exportTrace(){
  const rows=[];for(let j=Math.max(0,traceCount-traceN);j<traceCount;j++){const i=(j%traceN)*traceStride;rows.push(Array.from(trace.subarray(i,i+traceStride),v=>+v.toFixed(4)));}
- return {version:'0.10.38',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
+ return {version:'0.10.39',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
 }
 function showTraceReport(){
  const el=document.getElementById('traceReport'),cv=document.getElementById('traceGraph');if(!traceCount)return;
@@ -1353,7 +1409,7 @@ renderer.setAnimationLoop((time,frame)=>{
     if(!renderer.xr.isPresenting){
     flightEl.textContent = `Скорость: ${(speed*3.6).toFixed(0)} км/ч · Газ: ${(power*100).toFixed(0)}% · AoA: ${(alpha*180/Math.PI).toFixed(1)}° · Slip: ${(beta*180/Math.PI).toFixed(1)}° · Высота над землёй: ${(plane.position.y-terrainHeight(plane.position.x,plane.position.z)).toFixed(0)} м`;
     inputEl.textContent = `Контроллеры: ${controls.controllers} · Правый: ${controls.steerX.toFixed(1)}, ${controls.steerY.toFixed(1)} · Левый: ${controls.throttle.toFixed(1)}`;
-    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.38: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
+    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.39: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
     }
   }
   if(photoBytesFrame||photoAllocFrame)photoLampUntil=performance.now()+250;
@@ -1365,7 +1421,7 @@ renderer.setAnimationLoop((time,frame)=>{
   const traceRenderStart=performance.now();drawDiagnosticFrame();
   traceFrame(time,traceWall,rawDt*1000,tracePhys,terrainCost,traceHudCost,performance.now()-traceRenderStart,traceStepCount,traceHudUpdated);
 });
-renderer.xr.addEventListener('sessionstart', () => { if(!flightStarted||staticWorld&&worldLocked)reset();flightStarted=true;inputMode='controllers';releaseStick();photoLampUntil=0;if(noFoveation)renderer.xr.setFoveation(0);traceReset();traceHud=false;lastPanelKey='';panelEnabled=true;statsPanel.visible=true;resetRenderStats();syncRefresh(); const session=renderer.xr.getSession();session?.addEventListener('frameratechange',syncRefresh);refreshNote=''; lastTime = null; accumulator=0; previousPosition.copy(currentPosition); previousAttitude.copy(currentAttitude); hud.classList.add('hidden'); document.getElementById('reset').style.display='none'; toggleRefresh(true); });
+renderer.xr.addEventListener('sessionstart', () => { if(!flightStarted||staticWorld&&worldLocked)reset();flightStarted=true;inputMode='controllers';releaseStick();cameraRig.position.copy(seatDefault);cameraRig.quaternion.identity();photoLampUntil=0;if(noFoveation)renderer.xr.setFoveation(0);traceReset();traceHud=false;lastPanelKey='';panelEnabled=true;statsPanel.visible=true;resetRenderStats();syncRefresh(); const session=renderer.xr.getSession();session?.addEventListener('frameratechange',syncRefresh);refreshNote=''; lastTime = null; accumulator=0; previousPosition.copy(currentPosition); previousAttitude.copy(currentAttitude); hud.classList.add('hidden'); document.getElementById('reset').style.display='none'; toggleRefresh(true); });
 renderer.xr.addEventListener('sessionend', () => { showTraceReport();flightStarted=desktopFlight;resetRenderStats();physicsDt=1/180; xrHz=0;refreshNote='';lastTime = null; accumulator=0; previousPosition.copy(currentPosition); previousAttitude.copy(currentAttitude); hud.classList.remove('hidden'); document.getElementById('reset').style.display=''; });
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
