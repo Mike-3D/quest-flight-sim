@@ -690,6 +690,7 @@ const seatStartQ=new THREE.Quaternion(),seatCurrentQ=new THREE.Quaternion(),seat
 const seatEuler=new THREE.Euler(0,0,0,'YXZ');
 const seatY=new THREE.Vector3(0,1,0),seatOffset=new THREE.Vector3(),seatNext=new THREE.Vector3();
 let seatStartYaw=0;
+const seatStartPosition=new THREE.Vector3(),seatStartPinch=new THREE.Vector3(),seatScaledPinch=new THREE.Vector3();
 function releaseSeat(){seatSide=null;seatArmed.left=seatArmed.right=false;seatMarker.visible=false;}
 function updateSeatGrip(frame,space,left,right){
  seatMarker.visible=!!(left||right);seatMarkerMat.color.setHex(0x62b7ff);
@@ -715,15 +716,16 @@ function updateSeatGrip(frame,space,left,right){
   const q=pose.transform.orientation;seatCurrentQ.set(q.x,q.y,q.z,q.w);
   if(!seatSide&&near&&seatArmed[side]&&pinch<.028){
    seatSide=side;seatArmed[side]=false;seatStartQ.copy(seatCurrentQ);
-   seatStartYaw=cameraRig.rotation.y;seatOffset.copy(seatWorld);
+   seatStartYaw=cameraRig.rotation.y;seatOffset.copy(seatWorld);seatStartPosition.copy(cameraRig.position);seatStartPinch.copy(seatPinch);
   }
   if(seatSide===side){
    // Inverse hand motion keeps the initial pinch point fixed in aircraft space.
    seatDeltaQ.copy(seatStartQ).invert();seatDeltaQ.premultiply(seatCurrentQ);
    seatEuler.setFromQuaternion(seatDeltaQ,'YXZ');
-   const yaw=THREE.MathUtils.clamp(seatStartYaw-seatEuler.y,-Math.PI/4,Math.PI/4);
+   const yaw=THREE.MathUtils.clamp(seatStartYaw-seatEuler.y*.35,-Math.PI/4,Math.PI/4);
    cameraRig.quaternion.setFromAxisAngle(seatY,yaw);
-   seatNext.copy(seatPinch).applyQuaternion(cameraRig.quaternion).negate().add(seatOffset);
+   seatScaledPinch.copy(seatStartPinch).lerp(seatPinch,.35);
+   seatNext.copy(seatScaledPinch).applyQuaternion(cameraRig.quaternion).negate().add(seatOffset);
    cameraRig.position.set(THREE.MathUtils.clamp(seatNext.x,-.35,.35),THREE.MathUtils.clamp(seatNext.y,.65,1.15),THREE.MathUtils.clamp(seatNext.z,-.05,.60));
    cameraRig.updateMatrixWorld(true);seatMarkerMat.color.setHex(0x34e67b);
    for(const g of grabs){g.armed=false;g.indicator.visible=false;}
@@ -742,6 +744,18 @@ function sampleJoint(frame,space,hand,name,out){
 }
 function anchorFor(a,out){out.copy(a.handle);a.node.localToWorld(out);cameraRig.worldToLocal(out);}
 function clampHand(v){return THREE.MathUtils.clamp(v,-1,1);}
+// Finger curl from joint geometry, independent of hand size and orientation.
+const curlA=new THREE.Vector3(),curlB=new THREE.Vector3(),curlC=new THREE.Vector3(),curlD=new THREE.Vector3();
+const curlFingers=['index-finger','middle-finger','ring-finger','pinky-finger'];
+function countCurledFingers(frame,space,hand,threshold){
+ let count=0;
+ for(const f of curlFingers){
+  if(!sampleJoint(frame,space,hand,f+'-phalanx-proximal',curlA)||!sampleJoint(frame,space,hand,f+'-phalanx-intermediate',curlB)||!sampleJoint(frame,space,hand,f+'-phalanx-distal',curlC)||!sampleJoint(frame,space,hand,f+'-tip',curlD))continue;
+  const length=curlA.distanceTo(curlB)+curlB.distanceTo(curlC)+curlC.distanceTo(curlD);
+  if(length>.015&&curlA.distanceTo(curlD)/length<threshold)count++;
+ }
+ return count;
+}
 function handStickControls(frame,controls){
  const session=renderer.xr.getSession(),space=renderer.xr.getReferenceSpace();
  let left=null,right=null;
@@ -770,8 +784,12 @@ function handStickControls(frame,controls){
   const pinch=gripThumb.distanceTo(gripIndex);
   const near=grabPoint.distanceTo(grabAnchor)<.13||gripIndex.distanceTo(grabAnchor)<.10;
   g.indicator.visible=true;g.indicator.position.copy(grabAnchor);
-  if(pinch>.045){g.grabbed=false;g.armed=true;g.selected=null;}
-  if(!g.grabbed&&g.armed&&near&&pinch<.028){
+  const curled=g===stickGrab?countCurledFingers(frame,space,hand,g.grabbed?.86:.72):0;
+  const wholeGrip=curled>=3;
+  const closed=pinch<.028||wholeGrip;
+  const opened=pinch>.045&&!wholeGrip;
+  if(opened){g.grabbed=false;g.armed=true;g.selected=null;}
+  if(!g.grabbed&&g.armed&&near&&closed){
    g.grabbed=true;g.armed=false;g.selected=target;g.start.copy(grabPoint);g.startPower=power;
    if(g===throttleGrab){
     // Match the authored +Z translation in the throttle's parent coordinates.
@@ -1020,19 +1038,31 @@ async function loadHandModels(){
  handModelsSettled=true;
 }
 loadHandModels().catch(e=>{console.warn('Hand models',e);handModelsSettled=true;});
-function updateVirtualHands(frame){
+const handRawPose=new URLSearchParams(location.search).get('handfilter')==='off';
+const handTargetPosition=new THREE.Vector3(),handTargetQuaternion=new THREE.Quaternion();
+function updateVirtualHands(frame,dt){
  const session=renderer.xr.getSession(),space=renderer.xr.getReferenceSpace();
  for(const h of handStates){
   h.root.visible=false;if(h.skin)h.skin.visible=false;
-  if(!handsEnabled||!frame||!session||!space||diagMode>=4)continue;
+  if(!handsEnabled||!frame||!session||!space||diagMode>=4){h.poseFiltered=false;continue;}
   let src=null;
   for(const input of session.inputSources)if(input.handedness===h.side&&(input.hand||input.gripSpace)){src=input;if(input.hand)break;}
-  if(!src)continue;
+  if(!src){h.poseFiltered=false;continue;}
   if(src.hand&&frame.getJointPose){
    h.root.position.set(0,0,0);h.root.quaternion.identity();h.glove.visible=false;h.tracked.visible=!h.skin;h.valid.clear();
    if(h.skin){
     let complete=true;
-    for(const [name,bone] of h.bones){const joint=src.hand.get(name),pose=joint?frame.getJointPose(joint,space):null;if(!pose){complete=false;break;}const p=pose.transform.position,q=pose.transform.orientation;bone.position.set(p.x,p.y,p.z);bone.quaternion.set(q.x,q.y,q.z,q.w);}
+    const seeded=h.poseFiltered&&h.poseSource===src&&!handRawPose;
+    for(const [name,bone] of h.bones){
+     const joint=src.hand.get(name),pose=joint?frame.getJointPose(joint,space):null;
+     if(!pose){complete=false;break;}
+     const p=pose.transform.position,q=pose.transform.orientation;
+     handTargetPosition.set(p.x,p.y,p.z);handTargetQuaternion.set(q.x,q.y,q.z,q.w).normalize();
+     // Match filter weights for every bone to avoid relative shearing during motion.
+     const weight=seeded?1-Math.exp(-Math.max(0,dt)/.040):1;
+     bone.position.lerp(handTargetPosition,weight);bone.quaternion.slerp(handTargetQuaternion,weight);
+    }
+    h.poseFiltered=complete;h.poseSource=src;
     h.skin.visible=complete;h.root.visible=complete;if(complete)continue;
     h.tracked.visible=true;
    }
@@ -1058,6 +1088,7 @@ function updateVirtualHands(frame){
    }
    h.root.visible=h.valid.has('wrist');
   }else if(src.gripSpace){
+   h.poseFiltered=false;
    const pose=frame.getPose(src.gripSpace,space);if(!pose)continue;
    const p=pose.transform.position,q=pose.transform.orientation;
    h.root.position.set(p.x,p.y,p.z);h.root.quaternion.set(q.x,q.y,q.z,q.w);
@@ -1256,7 +1287,7 @@ function physicsStep(dt,controls){
     if(v2<0.01)continue;
     const a=Math.atan2(v,u);
     let incidence=0, slope=5.0, maxCl=1.60;
-    if(tail){incidence=-0.080-filteredPitch*(classicFlight?.18:.12);slope=3.5;maxCl=1.1;}
+    if(tail){incidence=-0.080-filteredPitch*(classicFlight?.18:(filteredPitch>=0?.20:.15));slope=3.5;maxCl=1.1;}
     else if(fin){slope=3.0;maxCl=1.1;incidence=-rudder*0.18;}
     else incidence=0.060+(s.kind==='left'?1:-1)*filteredRoll*(classicFlight?.09:.055);
     const effective=a+incidence;
@@ -1332,7 +1363,7 @@ function plotTrace(ctx,x,y,w,h,seconds){
 }
 function exportTrace(){
  const rows=[];for(let j=Math.max(0,traceCount-traceN);j<traceCount;j++){const i=(j%traceN)*traceStride;rows.push(Array.from(trace.subarray(i,i+traceStride),v=>+v.toFixed(4)));}
- return {version:'0.10.39',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
+ return {version:'0.10.40',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
 }
 function showTraceReport(){
  const el=document.getElementById('traceReport'),cv=document.getElementById('traceGraph');if(!traceCount)return;
@@ -1409,14 +1440,14 @@ renderer.setAnimationLoop((time,frame)=>{
     if(!renderer.xr.isPresenting){
     flightEl.textContent = `Скорость: ${(speed*3.6).toFixed(0)} км/ч · Газ: ${(power*100).toFixed(0)}% · AoA: ${(alpha*180/Math.PI).toFixed(1)}° · Slip: ${(beta*180/Math.PI).toFixed(1)}° · Высота над землёй: ${(plane.position.y-terrainHeight(plane.position.x,plane.position.z)).toFixed(0)} м`;
     inputEl.textContent = `Контроллеры: ${controls.controllers} · Правый: ${controls.steerX.toFixed(1)}, ${controls.steerY.toFixed(1)} · Левый: ${controls.throttle.toFixed(1)}`;
-    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.39: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
+    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.40: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
     }
   }
   if(photoBytesFrame||photoAllocFrame)photoLampUntil=performance.now()+250;
   uploadLampMat.color.setHex((photoJob||performance.now()<photoLampUntil)?0xff3030:0x36df69);
   updateSpeedNeedle();
   updateInstruments(dt,controls);
-  updateVirtualHands(frame);
+  updateVirtualHands(frame,dt);
   updateCabinSun();
   const traceRenderStart=performance.now();drawDiagnosticFrame();
   traceFrame(time,traceWall,rawDt*1000,tracePhys,terrainCost,traceHudCost,performance.now()-traceRenderStart,traceStepCount,traceHudUpdated);
