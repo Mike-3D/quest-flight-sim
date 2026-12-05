@@ -722,9 +722,9 @@ function updateSeatGrip(frame,space,left,right){
    // Inverse hand motion keeps the initial pinch point fixed in aircraft space.
    seatDeltaQ.copy(seatStartQ).invert();seatDeltaQ.premultiply(seatCurrentQ);
    seatEuler.setFromQuaternion(seatDeltaQ,'YXZ');
-   const yaw=THREE.MathUtils.clamp(seatStartYaw-seatEuler.y*.35,-Math.PI/4,Math.PI/4);
+   const yaw=THREE.MathUtils.clamp(seatStartYaw-seatEuler.y*.65,-Math.PI/4,Math.PI/4);
    cameraRig.quaternion.setFromAxisAngle(seatY,yaw);
-   seatScaledPinch.copy(seatStartPinch).lerp(seatPinch,.35);
+   seatScaledPinch.copy(seatStartPinch).lerp(seatPinch,.65);
    seatNext.copy(seatScaledPinch).applyQuaternion(cameraRig.quaternion).negate().add(seatOffset);
    cameraRig.position.set(THREE.MathUtils.clamp(seatNext.x,-.35,.35),THREE.MathUtils.clamp(seatNext.y,.65,1.15),THREE.MathUtils.clamp(seatNext.z,-.05,.60));
    cameraRig.updateMatrixWorld(true);seatMarkerMat.color.setHex(0x34e67b);
@@ -1021,6 +1021,52 @@ for(const side of ['left','right']){
 // Preload the standard WebXR skinned hands, preferably from the repository.
 let handModelsSettled=false;
 const handAssetCDN='https://cdn.jsdelivr.net/npm/@webxr-input-profiles/assets@1.0/dist/profiles/generic-hand/';
+// Keep bone palettes in mesh-local space, before converting to Float32 for GPU.
+// Standard attached skinning cancels meshWorld on GPU after blending world-space
+// bone matrices. At large flight coordinates that subtraction loses precision.
+const useLocalHandSkin=new URLSearchParams(location.search).get('handskin')!=='world';
+function installLocalHandSkin(model){
+ if(!useLocalHandSkin)return;
+ const groups=new Map();
+ model.traverse(mesh=>{
+  if(!mesh.isSkinnedMesh||!mesh.skeleton)return;
+  const list=groups.get(mesh.skeleton)||[];list.push(mesh);groups.set(mesh.skeleton,list);
+ });
+ for(const [skeleton,meshes] of groups){
+  // A mesh-local palette can be shared only by meshes with the same world transform.
+  // Generic-hand is a single skinned mesh; retain standard behavior otherwise.
+  if(meshes.length!==1||meshes[0].bindMode!==THREE.AttachedBindMode)continue;
+  const mesh=meshes[0];
+  const inverseMesh=new THREE.Matrix4(),localBone=new THREE.Matrix4();
+  const identity=new THREE.Matrix4();
+  const originalUpdateWorld=mesh.updateMatrixWorld;
+  mesh.updateMatrixWorld=function(force){
+   originalUpdateWorld.call(this,force);
+   this.bindMatrixInverse.identity();
+  };
+  mesh.bindMatrixInverse.identity();
+  skeleton.update=function(){
+   // JS Matrix4 arithmetic is double precision. Cancel the aircraft translation
+   // on CPU, so the Float32 bone texture contains only small local values.
+   inverseMesh.copy(mesh.matrixWorld).invert();
+   for(let i=0;i<this.bones.length;i++){
+    localBone.multiplyMatrices(inverseMesh,this.bones[i]?.matrixWorld||identity);
+    localBone.multiply(this.boneInverses[i]);
+    localBone.toArray(this.boneMatrices,i*16);
+   }
+   if(this.boneTexture)this.boneTexture.needsUpdate=true;
+  };
+  // Preserve Three's CPU skinning API for raycasting / bounds, if used later.
+  const originalApply=mesh.applyBoneTransform;
+  const cpuInverse=new THREE.Matrix4();
+  mesh.applyBoneTransform=function(index,target){
+   cpuInverse.copy(this.matrixWorld).invert();
+   this.bindMatrixInverse.copy(cpuInverse);
+   try{return originalApply.call(this,index,target);}
+   finally{this.bindMatrixInverse.identity();}
+  };
+ }
+}
 async function loadHandModels(){
  if(!handsEnabled||new URLSearchParams(location.search).get('hands')==='procedural'){handModelsSettled=true;return;}
  const loader=new GLTFLoader();
@@ -1033,6 +1079,7 @@ async function loadHandModels(){
   h.bones=new Map(jointNames.map(n=>[n,model.getObjectByName(n)]).filter(([n,b])=>b));
   if(h.bones.size!==25)throw Error('Incomplete hand skeleton');
   model.traverse(o=>{if(o.isMesh){o.frustumCulled=false;o.castShadow=false;o.receiveShadow=false;o.material=handMat;}});
+  installLocalHandSkin(model);
   h.skin=model;h.root.add(model);model.visible=false;
  }));
  handModelsSettled=true;
@@ -1363,7 +1410,7 @@ function plotTrace(ctx,x,y,w,h,seconds){
 }
 function exportTrace(){
  const rows=[];for(let j=Math.max(0,traceCount-traceN);j<traceCount;j++){const i=(j%traceN)*traceStride;rows.push(Array.from(trace.subarray(i,i+traceStride),v=>+v.toFixed(4)));}
- return {version:'0.10.40',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
+ return {version:'0.10.41',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
 }
 function showTraceReport(){
  const el=document.getElementById('traceReport'),cv=document.getElementById('traceGraph');if(!traceCount)return;
@@ -1440,7 +1487,7 @@ renderer.setAnimationLoop((time,frame)=>{
     if(!renderer.xr.isPresenting){
     flightEl.textContent = `Скорость: ${(speed*3.6).toFixed(0)} км/ч · Газ: ${(power*100).toFixed(0)}% · AoA: ${(alpha*180/Math.PI).toFixed(1)}° · Slip: ${(beta*180/Math.PI).toFixed(1)}° · Высота над землёй: ${(plane.position.y-terrainHeight(plane.position.x,plane.position.z)).toFixed(0)} м`;
     inputEl.textContent = `Контроллеры: ${controls.controllers} · Правый: ${controls.steerX.toFixed(1)}, ${controls.steerY.toFixed(1)} · Левый: ${controls.throttle.toFixed(1)}`;
-    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.40: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
+    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.41: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
     }
   }
   if(photoBytesFrame||photoAllocFrame)photoLampUntil=performance.now()+250;
