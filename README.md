@@ -142,3 +142,5 @@ v0.1: minimal world, cockpit, flight motion, thumbstick inputs, desktop controls
 - v0.10.34: standard generic-hand skinned GLBs for optical hand tracking, preload local assets/hands first and CDN fallback; 25 joint transforms per hand, shared Lambert glove material. Procedural controller gloves remain, and optical fallback remains. ?hands=procedural compares old geometry.
 
 - v0.10.35: temporary default HD z16/1024² (optional ?hd=17). Hold A+X together 0.5s to toggle application input mode; real optical tracking is still controlled by Quest OS. Automatically accepts tracked right hand if right controller disappears. Pinch thumb/index near Stick handle to grab; 75 mm relative motion maps to full roll/pitch; release pinch to neutral. Colored grip marker and HUD state. Controller throttle/rudder unchanged, no optical throttle yet. A/X reset disabled to avoid chord conflict. Geometry bounds used to estimate grip location; calibration requires Quest test.
+
+- v0.10.36: attach gripIndicator only after cameraRig initialization; fixes startup ReferenceError. All hand interaction and HD1024 settings retained.
