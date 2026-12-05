@@ -1,0 +1,27 @@
+name: Vendor standard WebXR hands
+on:
+  push:
+    paths:
+      - '.github/workflows/vendor-hands.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  vendor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and verify upstream assets
+        run: |
+          mkdir -p assets/hands
+          for side in left right; do
+            curl --fail --location --retry 3 "https://cdn.jsdelivr.net/npm/@webxr-input-profiles/assets@1.0/dist/profiles/generic-hand/${side}.glb" -o "assets/hands/${side}.glb"
+          done
+          python -c "import pathlib,struct; [(_ for _ in ()).throw(ValueError(str(p))) if p.read_bytes()[:4]!=b'glTF' or struct.unpack_from('<I',p.read_bytes(),8)[0]!=p.stat().st_size else None for p in pathlib.Path('assets/hands').glob('*.glb')]"
+          curl --fail --location --retry 3 https://cdn.jsdelivr.net/npm/@webxr-input-profiles/assets@1.0/LICENSE -o assets/hands/LICENSE || curl --fail --location https://raw.githubusercontent.com/immersive-web/webxr-input-profiles/main/LICENSE -o assets/hands/LICENSE
+      - name: Commit assets
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add assets/hands
+          git diff --cached --quiet || (git commit -m 'Vendor standard WebXR hand GLBs and license' && git push)

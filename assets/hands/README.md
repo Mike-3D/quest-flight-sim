@@ -1,0 +1,1 @@
+Standard WebXR Input Profiles generic-hand assets, upstream @webxr-input-profiles/assets@1.0 (MIT). Source: https://github.com/immersive-web/webxr-input-profiles . Files left.glb and right.glb are fetched by vendor-hands workflow. Application falls back to pinned CDN package if local assets are absent.

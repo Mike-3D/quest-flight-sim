@@ -138,3 +138,5 @@ v0.1: minimal world, cockpit, flight motion, thumbstick inputs, desktop controls
 - v0.10.32: reverse visual Stick roll, preserve pitch and physics. XR presenting state also starts flight independent of sessionstart event. HUD distinguishes LOADING WORLD / WAIT VR / AUTO TURN; preload status shows GPU stripe progress and outstanding requests. Desktop flight remains opt-in ?desktop=1. Actual freeze cause unconfirmed.
 
 - v0.10.33: optional WebXR hand-tracking; procedural controller gloves and tracked joint/segment hands in cameraRig reference space, no external assets or texture updates. Prewarm geometry before VR, hide absent poses and diagnostic minimal modes. ?hands=off disables visuals. Existing flight controls unchanged; optical hand tracking is visual only.
+
+- v0.10.34: standard generic-hand skinned GLBs for optical hand tracking, preload local assets/hands first and CDN fallback; 25 joint transforms per hand, shared Lambert glove material. Procedural controller gloves remain, and optical fallback remains. ?hands=procedural compares old geometry.
