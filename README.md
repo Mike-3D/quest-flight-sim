@@ -146,3 +146,5 @@ v0.1: minimal world, cockpit, flight motion, thumbstick inputs, desktop controls
 - v0.10.36: attach gripIndicator only after cameraRig initialization; fixes startup ReferenceError. All hand interaction and HD1024 settings retained.
 
 - v0.10.37: remove A+X mode chord, restore A/X reset and automatic optical source selection. Left optical pinch controls Stick, right pinch controls nearest Throttle/Cylinder011 with retained power on release. 105mm stick travel, 9% deadzone, 125ms aerodynamic input smoothing, pitch/roll inertia increased and control authority reduced, additional damping. ?flight=classic restores previous aerodynamic parameters and direct input (new hand mapping retained). Hand locations estimated from geometry, require headset test.
+
+- v0.10.38: remove optical stick 9% center deadzone; continuous linear input across center, retain 105mm travel and previous aerodynamic smoothing/inertia. Controller deadzone unchanged.

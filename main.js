@@ -687,7 +687,7 @@ function sampleJoint(frame,space,hand,name,out){
  if(!pose)return false;const p=pose.transform.position;out.set(p.x,p.y,p.z);return true;
 }
 function anchorFor(a,out){out.copy(a.handle);a.node.localToWorld(out);cameraRig.worldToLocal(out);}
-function deadzoneHand(v){const d=.09,x=THREE.MathUtils.clamp(v,-1,1);return Math.sign(x)*Math.max(0,(Math.abs(x)-d)/(1-d));}
+function clampHand(v){return THREE.MathUtils.clamp(v,-1,1);}
 function handStickControls(frame,controls){
  const session=renderer.xr.getSession(),space=renderer.xr.getReferenceSpace();
  let left=null,right=null;
@@ -728,8 +728,8 @@ function handStickControls(frame,controls){
   }
   if(g.grabbed){
    if(g===stickGrab){
-    controls.steerX=deadzoneHand((grabPoint.x-g.start.x)/.105);
-    controls.steerY=deadzoneHand((grabPoint.z-g.start.z)/.105);
+    controls.steerX=clampHand((grabPoint.x-g.start.x)/.105);
+    controls.steerY=clampHand((grabPoint.z-g.start.z)/.105);
    }else{
     throttleAxis.subVectors(grabPoint,g.start);
     controls.powerTarget=THREE.MathUtils.clamp(g.startPower+throttleAxis.dot(g.axis)/.09,0,1);
@@ -1276,7 +1276,7 @@ function plotTrace(ctx,x,y,w,h,seconds){
 }
 function exportTrace(){
  const rows=[];for(let j=Math.max(0,traceCount-traceN);j<traceCount;j++){const i=(j%traceN)*traceStride;rows.push(Array.from(trace.subarray(i,i+traceStride),v=>+v.toFixed(4)));}
- return {version:'0.10.37',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
+ return {version:'0.10.38',world:staticWorld?'static':'dynamic',columns:['elapsed_ms','xr_dt_ms','callback_wall_dt_ms','physics_ms','terrain_ms','hud_ms','render_submit_ms','aircraft_angle_deg','physics_steps','flags_hud1_mark2_panel4','mode','hz','photo_upload_bytes','photo_alloc_bytes','mipmap_generations','stress_upload_bytes','stress_mode','cabin_shadows','cockpit_lod_bias'],rows};
 }
 function showTraceReport(){
  const el=document.getElementById('traceReport'),cv=document.getElementById('traceGraph');if(!traceCount)return;
@@ -1353,7 +1353,7 @@ renderer.setAnimationLoop((time,frame)=>{
     if(!renderer.xr.isPresenting){
     flightEl.textContent = `Скорость: ${(speed*3.6).toFixed(0)} км/ч · Газ: ${(power*100).toFixed(0)}% · AoA: ${(alpha*180/Math.PI).toFixed(1)}° · Slip: ${(beta*180/Math.PI).toFixed(1)}° · Высота над землёй: ${(plane.position.y-terrainHeight(plane.position.x,plane.position.z)).toFixed(0)} м`;
     inputEl.textContent = `Контроллеры: ${controls.controllers} · Правый: ${controls.steerX.toFixed(1)}, ${controls.steerY.toFixed(1)} · Левый: ${controls.throttle.toFixed(1)}`;
-    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.37: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
+    messageEl.textContent = [diagModes[diagMode]+' | XR '+(xrHz||'?')+' Hz | DC '+drawCalls+' (avg '+drawAverage.toFixed(0)+', peak '+drawPeak+') | TRI '+drawTriangles,refreshNote,'Physics '+Math.round(1/physicsDt)+' Hz',geoEnabled?geoSummary()+' · '+geoError:'Физика 6DOF v0.10.38: '+chunks.size+' чанков', modelStatus, lastStatus].filter(Boolean).join(' · ');
     }
   }
   if(photoBytesFrame||photoAllocFrame)photoLampUntil=performance.now()+250;
